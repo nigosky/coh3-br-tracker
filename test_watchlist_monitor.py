@@ -5,13 +5,34 @@ import watchlist_monitor as wm
 
 
 class TestWatchlistMonitor(unittest.TestCase):
-    def test_load_private_historical_watchlist_contains_all_targets(self) -> None:
-        entries = wm.load_watchlist(wm.DEFAULT_WATCHLIST_PATH)
-        by_sid = {e["steam_id"]: e for e in entries}
-        self.assertIn("76561197995394193", by_sid)  # Alcoólatra
-        self.assertIn("76561197995130555", by_sid)  # Siririca
-        self.assertIn("76561198091708083", by_sid)  # Xampoo
-        self.assertIn("76561197983811816", by_sid)  # glowing (alt CoH2 dormente)
+    def test_load_private_historical_watchlist_reads_valid_entries_and_handles_missing_file(self) -> None:
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "nonexistent_watchlist.json"
+            self.assertEqual(wm.load_watchlist(missing), [])
+
+            wl_path = Path(td) / "historical_watchlist.json"
+            wl_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "private_only": True,
+                        "entries": [
+                            {"label": "TargetA", "steam_id": "76561198000000001", "coh3_profile_id": None},
+                            {"label": "TargetB", "steam_id": "76561198000000002", "coh3_profile_id": 12345},
+                            {"label": "Invalid", "steam_id": "not-a-steam-id", "coh3_profile_id": None},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            entries = wm.load_watchlist(wl_path)
+            by_sid = {e["steam_id"]: e for e in entries}
+            self.assertEqual(len(by_sid), 2)
+            self.assertIn("76561198000000001", by_sid)
+            self.assertIn("76561198000000002", by_sid)
 
     def test_parse_steam_ban_banner_game_and_vac(self) -> None:
         html = (

@@ -1,7 +1,8 @@
-# Segredos locais — NUNCA versionados no Git
+# Segredos e listas privadas locais — NUNCA versionados no Git
 .env
 .env.*
 *.secret
+historical_watchlist.json
 
 # Temporários e cache Python
 __pycache__/

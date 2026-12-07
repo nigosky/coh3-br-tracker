@@ -34,6 +34,7 @@ from relic_api import (
     refresh_core_br_roster,
 )
 from security import (
+    BRT_TZ,
     SAFE_WEBHOOK_PLACEHOLDER,
     atomic_write_text,
     configure_secure_logging,
@@ -57,7 +58,6 @@ CURRENT_SUMMARY_LAYOUT_VERSION = "v6_ptbr_arc_alekel_gabemerge"
 CURRENT_SUMMARY_CONTENT_VERSION = "v7_17_duration_label"
 CURRENT_MAP_NAMES_VERSION = "v1_coh3_patch_3_0_official_maps"
 CURRENT_RIVALRY_RULE_VERSION = "v3_lifetime_multiday_fregues_60wr"
-BRT_TZ = timezone(timedelta(hours=-3))
 DEFAULT_DISCORD_CLEANUP_HOURS = 72
 DEFAULT_QUIET_AUDIT_HOURS = 3
 DEFAULT_QUIET_AUDIT_COOLDOWN_HOURS = 3
@@ -2110,6 +2110,24 @@ def refresh_recent_cards_after_rivalry_rule_change(
     return patched_count
 
 
+def _resolve_canonical_pid_group(
+    tpid: int,
+    pid_map: dict[int, dict[str, Any]],
+) -> tuple[int, list[int], str]:
+    """Resolve (canonical_pid, all_linked_pids, preferred_display_alias) unificando contas mescladas."""
+    entry = pid_map.get(tpid) or {}
+    canon = int(entry.get("merged_into_profile_id") or tpid)
+    group = [tpid]
+    if canon > 0 and canon not in group:
+        group.append(canon)
+    for r_pid, r_ent in pid_map.items():
+        m_pid = int(r_ent.get("merged_into_profile_id") or r_pid)
+        if m_pid == canon and r_pid not in group:
+            group.append(r_pid)
+    disp = str(entry.get("original_alias") or "").strip()
+    return canon, group, disp
+
+
 def _enrich_group_with_rivalry(
     db: MatchDatabase,
     grp: dict[str, Any],
@@ -2150,19 +2168,6 @@ def _enrich_group_with_rivalry(
 
     _, pid_map = roster_maps if roster_maps is not None else build_roster_lookup_maps()
 
-    def _canonical_pid_group(tpid: int) -> tuple[int, list[int], str]:
-        entry = pid_map.get(tpid) or {}
-        canon = int(entry.get("merged_into_profile_id") or tpid)
-        group = [tpid]
-        if canon > 0 and canon not in group:
-            group.append(canon)
-        for r_pid, r_ent in pid_map.items():
-            m_pid = int(r_ent.get("merged_into_profile_id") or r_pid)
-            if m_pid == canon and r_pid not in group:
-                group.append(r_pid)
-        disp = str(entry.get("original_alias") or "").strip()
-        return canon, group, disp
-
     def _rank_key(item: dict[str, Any]) -> tuple[int, int, int, float]:
         w = int(item.get("wins", 0) or 0)
         l = int(item.get("losses", 0) or 0)
@@ -2183,7 +2188,7 @@ def _enrich_group_with_rivalry(
         opponents = rec.get("opponents") or []
         if not isinstance(opponents, list) or not opponents:
             continue
-        canon_pid, pid_group, roster_disp = _canonical_pid_group(tpid)
+        canon_pid, pid_group, roster_disp = _resolve_canonical_pid_group(tpid, pid_map)
         tracked_disp = roster_disp or str(rec.get("tracked_alias") or f"Jogador {tpid}").strip()
 
         for opp in opponents:
@@ -2295,19 +2300,6 @@ def enrich_group_with_kryptonite(
                 if isinstance(v, dict) and str(k) not in bgs_map:
                     bgs_map[str(k)] = v
 
-    def _canonical_pid_group(tpid: int) -> tuple[int, list[int], str]:
-        entry = pid_map.get(tpid) or {}
-        canon = int(entry.get("merged_into_profile_id") or tpid)
-        group = [tpid]
-        if canon > 0 and canon not in group:
-            group.append(canon)
-        for r_pid, r_ent in pid_map.items():
-            m_pid = int(r_ent.get("merged_into_profile_id") or r_pid)
-            if m_pid == canon and r_pid not in group:
-                group.append(r_pid)
-        disp = str(entry.get("original_alias") or "").strip()
-        return canon, group, disp
-
     def _resolve_participant_alias(part: dict[str, Any]) -> str:
         ppid = int(part.get("profile_id", 0) or 0)
         rent = pid_map.get(ppid) if ppid > 0 else None
@@ -2335,7 +2327,7 @@ def enrich_group_with_kryptonite(
         tpid = int(rec.get("tracked_profile_id", 0) or 0)
         if tpid <= 0:
             continue
-        canon_pid, pid_group, roster_disp = _canonical_pid_group(tpid)
+        canon_pid, pid_group, roster_disp = _resolve_canonical_pid_group(tpid, pid_map)
         if canon_pid in by_veteran:
             continue
         tracked_disp = roster_disp or str(rec.get("tracked_alias") or f"Jogador {tpid}").strip()
@@ -2405,7 +2397,7 @@ def enrich_group_with_kryptonite(
                 n_tpid = int(nem_item.get("tracked_profile_id", 0) or 0)
                 n_opid = int(nem_item.get("opponent_profile_id", 0) or 0)
                 if n_tpid > 0 and n_opid > 0:
-                    n_canon, _, _ = _canonical_pid_group(n_tpid)
+                    n_canon, _, _ = _resolve_canonical_pid_group(n_tpid, pid_map)
                     if (n_canon, n_opid) in flagrant_nemesis_pairs:
                         nem_item["is_kryptonite"] = True
 

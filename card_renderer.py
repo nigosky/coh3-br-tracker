@@ -35,6 +35,8 @@ from relic_api import (
     normalize_battlegroup,
 )
 from security import (
+    BRT_TZ,
+    MAX_STEAM_XML_BYTES,
     HttpsOnlySchemeHandler,
     build_no_redirect_https_opener,
     create_hardened_ssl_context,
@@ -55,7 +57,6 @@ FLAGS_DIR = BASE_DIR / "assets" / "flags"
 MAPS_DIR = BASE_DIR / "assets" / "maps"
 BATTLEGROUPS_DIR = BASE_DIR / "assets" / "battlegroups"
 VETERANOS_BADGE_PATH = BASE_DIR / "assets" / "discord_veteranos_patente.png"
-BRT_TZ = timezone(timedelta(hours=-3))
 
 SAFE_FLAG_CODE_RE = re.compile(r"^[a-z]{2}$")
 MAX_FLAG_ASSET_BYTES = 65_536      # 64 KB
@@ -91,7 +92,6 @@ ALLOWED_STEAM_AVATAR_HOSTS: frozenset[str] = frozenset(
 )
 ALLOWED_DECODER_FORMATS: frozenset[str] = frozenset({"JPEG", "PNG", "WEBP", "GIF"})
 
-MAX_STEAM_XML_BYTES = 65_536       # 64 KB
 MAX_STEAM_API_JSON_BYTES = 524_288 # 512 KB
 MAX_STEAM_AVATAR_BYTES = 524_288   # 512 KB
 MAX_RELIC_LOOKUP_BYTES = 131_072   # 128 KB

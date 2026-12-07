@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from relic_api import ALLOWED_RELIC_HOSTS, STEAM_ID64_VALID_RE
 from security import (
     build_no_redirect_https_opener,
     read_bounded_http_body,
@@ -28,8 +29,6 @@ from security import (
 
 DEFAULT_WATCHLIST_PATH = Path(__file__).resolve().parent / "historical_watchlist.json"
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "coh3_br_matches.db"
-STEAM_ID64_VALID_RE = re.compile(r"^7656119\d{10}$")
-ALLOWED_RELIC_HOSTS: frozenset[str] = frozenset({"coh3-api.reliclink.com"})
 ALLOWED_STEAM_HOSTS: frozenset[str] = frozenset({"steamcommunity.com"})
 _STEAM_HTML_PATH_RE = re.compile(r"^/profiles/7656119\d{10}/?$")
 _HTML_BAN_BLOCK_RE = re.compile(r'class="profile_ban_status"[^>]*>(.*?)</div>\s*</div>', re.S | re.I)

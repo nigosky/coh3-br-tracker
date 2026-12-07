@@ -12,9 +12,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+BRT_TZ = timezone(timedelta(hours=-3))
+MAX_STEAM_XML_BYTES = 65_536  # 64 KB
 SAFE_WEBHOOK_PLACEHOLDER = "DEFINA_NOS_SECRETS_DO_GITHUB_DISCORD_WEBHOOK_URL"
 SECRET_FILE_NAME = ".env.secret"
 

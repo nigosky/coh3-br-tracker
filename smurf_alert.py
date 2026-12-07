@@ -33,6 +33,8 @@ from relic_api import (
     clean_map_name,
 )
 from security import (
+    BRT_TZ,
+    MAX_STEAM_XML_BYTES,
     build_no_redirect_https_opener,
     read_bounded_http_body,
     redact_secrets,
@@ -44,7 +46,6 @@ logger = logging.getLogger("coh3_br.smurf_alert")
 
 ALLOWED_STEAM_PROFILE_HOSTS: frozenset[str] = frozenset({"steamcommunity.com"})
 STEAM_PROFILE_XML_PATH_RE = re.compile(r"^/profiles/7656119\d{10}$")
-MAX_STEAM_XML_BYTES = 65_536
 STEAM_DEFAULT_AVATAR_HASH = "fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb"
 
 SUSPECTED_FOREIGN_BR_URL = "https://raw.githubusercontent.com/nigosky/coh3-br-lobby-radar/main/suspected_foreign_br.json"
@@ -57,7 +58,6 @@ ALLOWED_LEGACY_RELIC_HOSTS: frozenset[str] = frozenset(
 LEGACY_RELIC_PERSONAL_STAT_PATH = "/community/leaderboard/getPersonalStat"
 MAX_LEGACY_RELIC_BYTES = 2 * 1024 * 1024
 
-BRT_TZ = timezone(timedelta(hours=-3))
 BRT_PRIME_HOURS: frozenset[int] = frozenset({18, 19, 20, 21, 22, 23, 0, 1, 2})
 # Madrugada/início da manhã no Brasil (03h–09h BRT = 06h–12h UTC = 14h–20h CST pico Ásia/China/Coreia/Japão)
 ASIA_SLEEP_BRT_HOURS: frozenset[int] = frozenset({3, 4, 5, 6, 7, 8, 9})
