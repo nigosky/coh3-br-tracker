@@ -116,30 +116,6 @@
       "is_custom": true
     },
     {
-      "profile_id": 5768,
-      "alias": "The Dog",
-      "original_alias": "The Dog",
-      "steam_id": "76561198205052385",
-      "placements": [
-        "#97 1v1 (média 996.2) ⭐",
-        "#60 2v2 (média 1080.0) ⭐",
-        "#146 Jogos em Equipe (média 990.2) ⭐"
-      ],
-      "is_custom": true
-    },
-    {
-      "profile_id": 13450,
-      "alias": "7 DIVISAO PHANTOM",
-      "original_alias": "7 DIVISAO PHANTOM",
-      "steam_id": "76561198284234077",
-      "placements": [
-        "#105 1v1 (média 936.3) ⭐",
-        "#176 2v2 (média 835.8) ⭐",
-        "#248 Jogos em Equipe (média 861.8) ⭐"
-      ],
-      "is_custom": true
-    },
-    {
       "profile_id": 944488,
       "alias": "gbytes™",
       "original_alias": "gbytes™",
@@ -629,20 +605,6 @@
       "steam_id": "76561198001604015",
       "original_alias": "Vítor",
       "alias": "Vítor",
-      "is_core_roster": true
-    },
-    {
-      "profile_id": 5768,
-      "steam_id": "76561198205052385",
-      "original_alias": "The Dog",
-      "alias": "The Dog",
-      "is_core_roster": true
-    },
-    {
-      "profile_id": 13450,
-      "steam_id": "76561198284234077",
-      "original_alias": "7 DIVISAO PHANTOM",
-      "alias": "7 DIVISAO PHANTOM",
       "is_core_roster": true
     },
     {
