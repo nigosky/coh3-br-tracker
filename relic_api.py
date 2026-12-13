@@ -326,6 +326,7 @@ CORE_BR_ROSTER: list[dict[str, Any]] = [
     {"profile_id": 35952, "steam_id": "76561198121484554", "original_alias": "Sauronzinho"},
     {"profile_id": 900358, "steam_id": "76561198070545853", "original_alias": "Margheriti"},
     {"profile_id": 691, "steam_id": "76561198001604015", "original_alias": "Vítor"},
+    {"profile_id": 5288, "steam_id": "76561198010608649", "original_alias": "MW (MostWanted)", "known_aliases": ["MW", "MostWanted", "MW (MostWanted)"]},
     {"profile_id": 5768, "steam_id": "76561198205052385", "original_alias": "The Dog"},
     {"profile_id": 13450, "steam_id": "76561198284234077", "original_alias": "7 DIVISAO PHANTOM"},
     {"profile_id": 944488, "steam_id": "76561198063124280", "original_alias": "gbytes™"},
