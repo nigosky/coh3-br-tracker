@@ -164,8 +164,8 @@ class TestTrackerSharedRoster(unittest.TestCase):
         import card_renderer
         from database import MatchDatabase
 
-        # 1. Roster padrão tem 48 Veteranos independentes (0 mescladas) + 187 perfis de exibição passiva (172 Monitorados + 15 Emigrados em Outros BR)
-        self.assertEqual(len(relic_api.CORE_BR_ROSTER), 48)
+        # 1. Roster padrão tem 49 Veteranos independentes (0 mescladas) + 187 perfis de exibição passiva (172 Monitorados + 15 Emigrados em Outros BR)
+        self.assertEqual(len(relic_api.CORE_BR_ROSTER), 49)
         self.assertEqual(len(relic_api.MANUAL_OTHER_BR_DISPLAY), 187)
         self.assertEqual(relic_api.TRACKER_SMURF_DISPLAY_PIDS, frozenset())
         self.assertEqual(relic_api.LOCAL_MERGED_ACCOUNT_FALLBACKS, ())
