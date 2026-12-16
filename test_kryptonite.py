@@ -89,7 +89,7 @@ class TestKryptoniteFeature(unittest.TestCase):
         ally = {"profile_id": 55693, "alias": "Alface aka BinhoBiceps", "steam_id": "76561197996817129", "country": "br", "faction": "Wehrmacht", "faction_short": "Wehr"}
         bgs = {"88001": {"key": "special_operations_us", "name": "Special Operations"}}
 
-        # Semeia 5 derrotas em 2v2 (Wehr vs dupla full USF [2/2 USF]):
+        # Semeia 5 derrotas em 2v2 (Wehr vs dupla full USF [2/2 USF], variando o 2º USF para só Purificador virar Carrasco):
         # - Mapa: Torrente Ruins (0V-5D)
         # - BG inimigo: Special Operations (0V-5D)
         # - Matchup: Wehr vs USF em equipe (2/2 USF -> maioria estrita, 0V-5D)
@@ -97,6 +97,14 @@ class TestKryptoniteFeature(unittest.TestCase):
         # - Carrasco: Purificador enfrentado em 5 dias distintos (0V-5D em 2v2 -> Carrasco #1!)
         base_ts = 1_790_000_000
         for i in range(5):
+            rotating_usf = {
+                "profile_id": 88100 + i,
+                "alias": f"RandomUSF_{i}",
+                "steam_id": f"76561198000881{i:03d}",
+                "country": "us",
+                "faction": "US Forces",
+                "faction_short": "USF",
+            }
             m = _make_match(
                 1000 + i,
                 tpid,
@@ -104,7 +112,7 @@ class TestKryptoniteFeature(unittest.TestCase):
                 mode="2v2",
                 map_clean="Torrente Ruins",
                 completion_time=base_ts + i * 86400,
-                opponents=[opp_carrasco, opp_usf2],
+                opponents=[opp_carrasco, rotating_usf],
                 allies=[ally],
                 battlegroups=bgs,
             )
