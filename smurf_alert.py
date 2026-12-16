@@ -2994,9 +2994,9 @@ def score_live_smurf_pair(
     freg_cnt = len(rk_info["shared_fregueses"])
     if float(rk_info["rivalry_pts"]) > 0.0:
         if nem_cnt + freg_cnt >= 2:
-            weighted_reasons.append((16.0, f"Nêmesis/Freguês comum ({nem_cnt + freg_cnt})"))
+            weighted_reasons.append((16.0, f"Carrasco/Freguês comum ({nem_cnt + freg_cnt})"))
         elif nem_cnt == 1 and float(rk_info["rivalry_pts"]) >= 5.0:
-            weighted_reasons.append((11.0, f"Nêmesis comum: {rk_info['shared_nemeses'][0]['alias'][:16]}"))
+            weighted_reasons.append((11.0, f"Carrasco comum: {rk_info['shared_nemeses'][0]['alias'][:16]}"))
         elif freg_cnt == 1 and float(rk_info["rivalry_pts"]) >= 5.0:
             weighted_reasons.append((11.0, f"Freguês comum: {rk_info['shared_fregueses'][0]['alias'][:16]}"))
         elif float(rk_info["rivalry_excess_pts"]) >= 2.0:

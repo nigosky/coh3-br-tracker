@@ -57,7 +57,7 @@ DEFAULT_CONFIG_PATH = BASE_DIR / "config.json"
 CURRENT_SUMMARY_LAYOUT_VERSION = "v6_ptbr_arc_alekel_gabemerge"
 CURRENT_SUMMARY_CONTENT_VERSION = "v7_17_duration_label"
 CURRENT_MAP_NAMES_VERSION = "v1_coh3_patch_3_0_official_maps"
-CURRENT_RIVALRY_RULE_VERSION = "v3_lifetime_multiday_fregues_60wr"
+CURRENT_RIVALRY_RULE_VERSION = "v4_carrasco_tactical_kryptonite"
 DEFAULT_DISCORD_CLEANUP_HOURS = 72
 DEFAULT_QUIET_AUDIT_HOURS = 3
 DEFAULT_QUIET_AUDIT_COOLDOWN_HOURS = 3
@@ -2061,7 +2061,8 @@ def refresh_recent_cards_after_rivalry_rule_change(
 
         new_nem = enrich_group_with_nemesis(db, m_grp, roster_maps=roster_maps)
         new_freg = enrich_group_with_fregues(db, m_grp, roster_maps=roster_maps)
-        if not had_legacy and not new_nem and not new_freg:
+        has_defeat = any(isinstance(r, dict) and not bool(r.get("win")) for r in recs)
+        if not had_legacy and not new_nem and not new_freg and not has_defeat:
             continue
 
         existing_msg_id = next(
@@ -2086,7 +2087,7 @@ def refresh_recent_cards_after_rivalry_rule_change(
             m_grp,
             existing_msg_id,
             roster_maps,
-            log_suffix="com atualização Nêmesis/Freguês (2023+)",
+            log_suffix="com atualização Carrasco/Freguês/Criptonita (v4)",
         ):
             patched_count += 1
             done_mids.add(match_id)
@@ -2104,7 +2105,7 @@ def refresh_recent_cards_after_rivalry_rule_change(
         )
     if patched_count > 0:
         logger.info(
-            "[RIVALRY PATCH] %d card(s) recente(s) atualizado(s) silenciosamente no Discord após migração Nêmesis/Freguês (2023+).",
+            "[RIVALRY PATCH] %d card(s) recente(s) atualizado(s) silenciosamente no Discord após migração Carrasco/Criptonita tática (v4).",
             patched_count,
         )
     return patched_count
@@ -2168,14 +2169,15 @@ def _enrich_group_with_rivalry(
 
     _, pid_map = roster_maps if roster_maps is not None else build_roster_lookup_maps()
 
-    def _rank_key(item: dict[str, Any]) -> tuple[int, int, int, float]:
+    def _rank_key(item: dict[str, Any]) -> tuple[int, int, int, int, float]:
         w = int(item.get("wins", 0) or 0)
         l = int(item.get("losses", 0) or 0)
         is_new = 1 if item.get("is_new_trigger") else 0
+        is_arch = 1 if item.get("is_arch_nemesis") else 0
         wr = float(item.get("win_rate", 0.0) or 0.0)
         if kind == "nemesis":
-            return (l - w, l, is_new, -wr)
-        return (w - l, w, is_new, wr)
+            return (is_arch, l - w, l, is_new, -wr)
+        return (0, w - l, w, is_new, wr)
 
     status_fn = db.get_nemesis_status if kind == "nemesis" else db.get_fregues_status
     best_by_opponent: dict[int, dict[str, Any]] = {}
@@ -2261,12 +2263,12 @@ def enrich_group_with_kryptonite(
     roster_maps: tuple[dict[str, dict[str, Any]], dict[int, dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Avalia em tempo real a condição de 'Criptonita' em partidas Automatch PvP (1v1, 2v2, 3v3, 4v4)
+    Avalia em tempo real a condição de 'Criptonita' 100% TÁTICA em partidas Automatch PvP (1v1, 2v2, 3v3, 4v4)
     para cada Veterano DERROTADO na partida, seguindo a cascata estrita de prioridade:
       1. Mapa específico;
       2. Battlegroup inimigo específico;
-      3. Adversário específico (histórico desde 2023);
-      4. Parceiro / aliado específico (último caso).
+      3. Matchup Minha Facção × Facção Inimiga;
+      4. Parceiro / Dupla específica (último caso).
     """
     recs = grp.get("records") or [grp.get("primary") or grp]
     primary = recs[0]
@@ -2320,7 +2322,6 @@ def enrich_group_with_kryptonite(
                 n_top.pop("is_kryptonite", None)
 
     by_veteran: dict[int, dict[str, Any]] = {}
-    flagrant_nemesis_pairs: set[tuple[int, int]] = set()
     for rec in recs:
         if not isinstance(rec, dict) or bool(rec.get("win")):
             continue
@@ -2341,7 +2342,14 @@ def enrich_group_with_kryptonite(
             if not isinstance(o, dict):
                 continue
             opid = int(o.get("profile_id", 0) or 0)
-            norm_opps.append({"profile_id": opid, "alias": _resolve_participant_alias(o)})
+            norm_opps.append(
+                {
+                    "profile_id": opid,
+                    "alias": _resolve_participant_alias(o),
+                    "faction": str(o.get("faction") or ""),
+                    "faction_short": str(o.get("faction_short") or ""),
+                }
+            )
             if opid > 0:
                 bg_ent = bgs_map.get(str(opid))
                 if isinstance(bg_ent, dict):
@@ -2363,6 +2371,14 @@ def enrich_group_with_kryptonite(
             up_to_completion_time=comp_ts,
             up_to_match_id=match_id,
             current_win=False,
+            current_mode=str(rec.get("mode") or primary.get("mode") or ""),
+            current_tracked_faction=str(
+                rec.get("tracked_faction_short")
+                or rec.get("tracked_faction")
+                or primary.get("tracked_faction_short")
+                or primary.get("tracked_faction")
+                or ""
+            ),
             current_map_clean=str(rec.get("map_clean") or primary.get("map_clean") or ""),
             current_map_raw=str(rec.get("map_raw") or primary.get("map_raw") or ""),
             current_enemy_battlegroups=enemy_bgs,
@@ -2373,33 +2389,7 @@ def enrich_group_with_kryptonite(
             continue
         krypt["tracked_profile_id"] = tpid
         krypt["tracked_alias"] = tracked_disp
-        for f_opp in krypt.get("flagrant_nemesis_opp_pids") or []:
-            f_opp_i = int(f_opp or 0)
-            if f_opp_i > 0:
-                flagrant_nemesis_pairs.add((canon_pid, f_opp_i))
         by_veteran[canon_pid] = krypt
-
-    # Propaga sinalização cruzada `is_kryptonite=True` para a faixa NÊMESIS quando um Nêmesis flagrante venceu o Veterano
-    if flagrant_nemesis_pairs:
-        seen_nem_objs: set[int] = set()
-        for src in (grp, grp.get("primary"), *recs):
-            if not isinstance(src, dict):
-                continue
-            cand_nems: list[Any] = []
-            if isinstance(src.get("nemesis_list"), list):
-                cand_nems.extend(src["nemesis_list"])
-            if isinstance(src.get("nemesis"), dict):
-                cand_nems.append(src["nemesis"])
-            for nem_item in cand_nems:
-                if not isinstance(nem_item, dict) or id(nem_item) in seen_nem_objs:
-                    continue
-                seen_nem_objs.add(id(nem_item))
-                n_tpid = int(nem_item.get("tracked_profile_id", 0) or 0)
-                n_opid = int(nem_item.get("opponent_profile_id", 0) or 0)
-                if n_tpid > 0 and n_opid > 0:
-                    n_canon, _, _ = _resolve_canonical_pid_group(n_tpid, pid_map)
-                    if (n_canon, n_opid) in flagrant_nemesis_pairs:
-                        nem_item["is_kryptonite"] = True
 
     if not by_veteran:
         return []
@@ -2791,9 +2781,11 @@ def run_cycle(
                 nem_list = enrich_group_with_nemesis(db, grp, roster_maps=roster_maps)
                 if nem_list:
                     top_nem = nem_list[0]
-                    extra_nem = f" (+{len(nem_list) - 1} rival(is))" if len(nem_list) > 1 else ""
+                    extra_nem = f" (+{len(nem_list) - 1} carrasco(s))" if len(nem_list) > 1 else ""
+                    arch_tag = "CARRASCO #1" if top_nem.get("is_arch_nemesis") else "CARRASCO"
                     logger.info(
-                        "[NEMESIS] %s vs %s -> %dV-%dD (%s)%s [#%d]",
+                        "[%s] %s vs %s -> %dV-%dD (%s)%s [#%d]",
+                        arch_tag,
                         top_nem.get("tracked_alias"),
                         top_nem.get("opponent_alias"),
                         int(top_nem.get("wins", 0)),
@@ -2820,7 +2812,7 @@ def run_cycle(
                 if krypt_list:
                     top_k = krypt_list[0]
                     extra_k = f" (+{len(krypt_list) - 1} vet(s))" if len(krypt_list) > 1 else ""
-                    combo_tag = " +NÊMESIS" if isinstance(top_k.get("nemesis_cross"), dict) else ""
+                    combo_tag = " +CARRASCO" if isinstance(top_k.get("nemesis_cross"), dict) else ""
                     logger.info(
                         "[CRIPTONITA] %s • %s: %s -> %dV-%dD (%.1f%% WR%s)%s [#%d]",
                         top_k.get("tracked_alias"),

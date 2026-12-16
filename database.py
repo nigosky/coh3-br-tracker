@@ -172,6 +172,8 @@ class MatchDatabase:
                     map_clean TEXT DEFAULT '',
                     allies_json TEXT DEFAULT '[]',
                     enemy_bgs_json TEXT DEFAULT '',
+                    tracked_faction_short TEXT DEFAULT '',
+                    enemy_factions_json TEXT DEFAULT '',
                     PRIMARY KEY (tracked_profile_id, match_id)
                 );
 
@@ -194,6 +196,10 @@ class MatchDatabase:
             }
             if "enemy_bgs_json" not in existing_krypt_cols:
                 conn.execute("ALTER TABLE kryptonite_matches ADD COLUMN enemy_bgs_json TEXT DEFAULT ''")
+            if "tracked_faction_short" not in existing_krypt_cols:
+                conn.execute("ALTER TABLE kryptonite_matches ADD COLUMN tracked_faction_short TEXT DEFAULT ''")
+            if "enemy_factions_json" not in existing_krypt_cols:
+                conn.execute("ALTER TABLE kryptonite_matches ADD COLUMN enemy_factions_json TEXT DEFAULT ''")
 
             existing_player_cols = {
                 str(r["name"]) for r in conn.execute("PRAGMA table_info(tracked_players)").fetchall()
@@ -203,6 +209,7 @@ class MatchDatabase:
 
             self._ensure_nemesis_all_modes_backfill(conn)
             self._ensure_kryptonite_backfill(conn)
+            self._ensure_kryptonite_factions_backfill(conn)
             self._sync_sibling_match_metadata(conn)
 
     @staticmethod
@@ -427,6 +434,160 @@ class MatchDatabase:
             if tok:
                 seen.add(tok)
         return sorted(seen)
+
+    _FACTION_SHORT_CANON: dict[str, str] = {
+        "wehr": "Wehr",
+        "wehrmacht": "Wehr",
+        "german": "Wehr",
+        "germans": "Wehr",
+        "dak": "DAK",
+        "afrikakorps": "DAK",
+        "afrika korps": "DAK",
+        "afrika_korps": "DAK",
+        "deutsches afrikakorps": "DAK",
+        "usf": "USF",
+        "us forces": "USF",
+        "american": "USF",
+        "americans": "USF",
+        "ukf": "UKF",
+        "british forces": "UKF",
+        "british": "UKF",
+        "british_africa": "UKF",
+    }
+
+    @classmethod
+    def _normalize_faction_short(cls, raw: Any) -> str:
+        """Converte nome/código de facção para um dos 4 códigos canônicos curtos ('Wehr', 'DAK', 'USF', 'UKF')."""
+        s = str(raw or "").strip().lower()
+        return cls._FACTION_SHORT_CANON.get(s, "")
+
+    @classmethod
+    def _extract_enemy_faction_shorts(
+        cls,
+        opponents: Any,
+        enemy_bgs: list[str] | None = None,
+        mode: str = "",
+    ) -> list[str]:
+        """Extrai lista ordenada (com multiplicidade) das facções do time inimigo para avaliação de Matchup."""
+        out: list[str] = []
+        if isinstance(opponents, list):
+            for o in opponents:
+                if not isinstance(o, dict):
+                    continue
+                fc = cls._normalize_faction_short(o.get("faction_short") or o.get("faction"))
+                if fc:
+                    out.append(fc)
+        if not out and enemy_bgs and str(mode or "").strip() == "1v1":
+            for tok in enemy_bgs:
+                tl = str(tok or "").strip().lower()
+                if tl.endswith("_ger"):
+                    out.append("Wehr")
+                    break
+                if tl.endswith("_dak"):
+                    out.append("DAK")
+                    break
+                if tl.endswith("_us"):
+                    out.append("USF")
+                    break
+                if tl.endswith("_uk"):
+                    out.append("UKF")
+                    break
+        out.sort()
+        return out
+
+    @staticmethod
+    def _dominant_enemy_faction_for_mode(mode: str, enemy_factions: list[str]) -> str:
+        """
+        Retorna a facção inimiga alvo do Matchup:
+        - Em `1v1`: a facção única do oponente (`len == 1`).
+        - Em `2v2` / `3v3` / `4v4`: facção com maioria estrita no time inimigo
+          (`2/2` no 2v2, `>= 2/3` no 3v3, `>= 3/4` no 4v4; exige `len >= 2` e `count > len / 2`).
+        """
+        if not enemy_factions:
+            return ""
+        m = str(mode or "").strip()
+        if m == "1v1":
+            return enemy_factions[0] if len(enemy_factions) == 1 else ""
+        if len(enemy_factions) < 2:
+            return ""
+        counts: dict[str, int] = {}
+        for fc in enemy_factions:
+            if fc:
+                counts[fc] = counts.get(fc, 0) + 1
+        total_e = len(enemy_factions)
+        for fc, cnt in counts.items():
+            if cnt >= 2 and (cnt * 2) > total_e:
+                return fc
+        return ""
+
+    def _ensure_kryptonite_factions_backfill(self, conn: sqlite3.Connection) -> None:
+        """Hidrata uma única vez `tracked_faction_short` e `enemy_factions_json` em `kryptonite_matches`."""
+        row = conn.execute("SELECT value FROM bot_state WHERE key = 'kryptonite_factions_backfilled_v1'").fetchone()
+        if row and str(row["value"]) == "1":
+            return
+        placeholders = ",".join("?" for _ in AUTOMATCH_MODES)
+        existing = conn.execute(
+            f"""
+            SELECT r.match_id, r.tracked_profile_id, r.mode, r.tracked_faction_short, r.tracked_faction,
+                   r.opponents_json, k.enemy_bgs_json
+            FROM recorded_matches r
+            LEFT JOIN kryptonite_matches k
+              ON k.tracked_profile_id = r.tracked_profile_id AND k.match_id = r.match_id
+            WHERE r.mode IN ({placeholders})
+            """,
+            tuple(AUTOMATCH_MODES),
+        ).fetchall()
+        updates: list[tuple[str, str, int, int]] = []
+        for r in existing:
+            tpid = int(r["tracked_profile_id"] or 0)
+            mid = int(r["match_id"] or 0)
+            if tpid <= 0 or mid <= 0:
+                continue
+            tfac = self._normalize_faction_short(r["tracked_faction_short"] or r["tracked_faction"])
+            try:
+                opps_p = json.loads(r["opponents_json"] or "[]")
+            except Exception:
+                opps_p = []
+            try:
+                ebgs_p = json.loads(r["enemy_bgs_json"] or "[]") if r["enemy_bgs_json"] else []
+            except Exception:
+                ebgs_p = []
+            efacs = self._extract_enemy_faction_shorts(
+                opps_p,
+                ebgs_p if isinstance(ebgs_p, list) else None,
+                str(r["mode"] or ""),
+            )
+            if tfac or efacs:
+                updates.append(
+                    (
+                        tfac,
+                        json.dumps(efacs, separators=(",", ":")) if efacs else "",
+                        tpid,
+                        mid,
+                    )
+                )
+        if updates:
+            conn.executemany(
+                """
+                UPDATE kryptonite_matches
+                SET tracked_faction_short = CASE
+                        WHEN COALESCE(tracked_faction_short, '') = '' AND ? != '' THEN ?
+                        ELSE tracked_faction_short
+                    END,
+                    enemy_factions_json = CASE
+                        WHEN COALESCE(enemy_factions_json, '') IN ('', '[]') AND ? != '' THEN ?
+                        ELSE enemy_factions_json
+                    END
+                WHERE tracked_profile_id = ? AND match_id = ?
+                """,
+                [(tf, tf, ef, ef, tp, m_id) for (tf, ef, tp, m_id) in updates],
+            )
+        conn.execute(
+            """
+            INSERT INTO bot_state (key, value) VALUES ('kryptonite_factions_backfilled_v1', '1')
+            ON CONFLICT(key) DO UPDATE SET value = '1'
+            """
+        )
 
     def _ensure_kryptonite_backfill(self, conn: sqlite3.Connection) -> None:
         """
@@ -750,11 +911,14 @@ class MatchDatabase:
                     mclean = str(match.get("map_clean") or "").strip() or clean_map_name(str(match.get("map_raw") or "")).strip()
                     ally_pids = self._extract_compact_ally_pids(tpid_int, match.get("allies"))
                     enemy_bgs = self._extract_enemy_bg_tokens(match.get("opponents"), match.get("battlegroups"))
+                    tfac_short = self._normalize_faction_short(match.get("tracked_faction_short") or match.get("tracked_faction"))
+                    efac_shorts = self._extract_enemy_faction_shorts(match.get("opponents"), enemy_bgs, mode_str)
                     conn.execute(
                         """
                         INSERT INTO kryptonite_matches (
-                            tracked_profile_id, match_id, completion_time, win, mode, map_clean, allies_json, enemy_bgs_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            tracked_profile_id, match_id, completion_time, win, mode, map_clean,
+                            allies_json, enemy_bgs_json, tracked_faction_short, enemy_factions_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(tracked_profile_id, match_id) DO UPDATE SET
                             enemy_bgs_json = CASE
                                 WHEN COALESCE(kryptonite_matches.enemy_bgs_json, '') = '' AND excluded.enemy_bgs_json != ''
@@ -765,6 +929,16 @@ class MatchDatabase:
                                 WHEN COALESCE(kryptonite_matches.allies_json, '[]') IN ('', '[]') AND excluded.allies_json != '[]'
                                 THEN excluded.allies_json
                                 ELSE kryptonite_matches.allies_json
+                            END,
+                            tracked_faction_short = CASE
+                                WHEN COALESCE(kryptonite_matches.tracked_faction_short, '') = '' AND excluded.tracked_faction_short != ''
+                                THEN excluded.tracked_faction_short
+                                ELSE kryptonite_matches.tracked_faction_short
+                            END,
+                            enemy_factions_json = CASE
+                                WHEN COALESCE(kryptonite_matches.enemy_factions_json, '') IN ('', '[]') AND excluded.enemy_factions_json != ''
+                                THEN excluded.enemy_factions_json
+                                ELSE kryptonite_matches.enemy_factions_json
                             END
                         """,
                         (
@@ -776,16 +950,29 @@ class MatchDatabase:
                             mclean[:96],
                             json.dumps(ally_pids, separators=(",", ":")),
                             json.dumps(enemy_bgs, ensure_ascii=False, separators=(",", ":")) if enemy_bgs else "",
+                            tfac_short,
+                            json.dumps(efac_shorts, separators=(",", ":")) if efac_shorts else "",
                         ),
                     )
         return cur.rowcount > 0
 
-    # Limiares simétricos de domínio recorrente no histórico completo CoH3 (2023+) — Nêmesis e Freguês
-    RIVALRY_ZERO_OPP_MIN_GAMES: int = 4   # 0V-4D (Nêmesis) ou 4V-0D (Freguês)
+    # Limiares de domínio recorrente no histórico completo CoH3 (2023+) — Carrasco (antigo Nêmesis) e Freguês
+    RIVALRY_ZERO_OPP_MIN_GAMES: int = 4   # 0V-4D (Carrasco 1v1/2v2) ou 4V-0D (Freguês)
     RIVALRY_MIN_TOTAL_GAMES: int = 5      # Ex.: 1V-4D / 4V-1D, 2V-5D / 5V-2D, 3V-6D / 6V-3D
     RIVALRY_MIN_DIFF: int = 3             # Diferença mínima de 3 vitórias a favor do lado dominante
     RIVALRY_MIN_DOMINANT_WR: float = 60.0 # >= 60% de aproveitamento do lado dominante (<= 40% do dominado)
     RIVALRY_MIN_DISTINCT_DAYS: int = 2    # Exige confrontos em >= 2 dias UTC distintos (bloqueia sessões de 1 único dia)
+
+    # Régua mais rígida para Carrasco quando a maioria estrita dos confrontos ocorreu em 3v3 / 4v4 (filtra stacks casuais)
+    TEAM_CARRASCO_ZERO_OPP_MIN_GAMES: int = 5   # Exige 0V-5D em maioria 3v3/4v4
+    TEAM_CARRASCO_MIN_TOTAL_GAMES: int = 6      # Exige >= 6 jogos (ex.: 1V-5D, 2V-6D, 1V-7D)
+    TEAM_CARRASCO_MIN_DIFF: int = 4             # Diferença mínima de 4 derrotas líquidas em maioria 3v3/4v4
+    TEAM_CARRASCO_MIN_DOMINANT_WR: float = 66.0 # >= 66% WR do Carrasco (<= 34% WR do Veterano) em maioria 3v3/4v4
+
+    @staticmethod
+    def _is_large_team_mode(mode: str) -> bool:
+        m = str(mode or "").strip().lower()
+        return ("3v3" in m) or ("4v4" in m)
 
     @classmethod
     def is_rivalry_dominant(
@@ -794,14 +981,15 @@ class MatchDatabase:
         underdog_wins: int,
         *,
         distinct_days: int | None = None,
+        large_team_majority: bool = False,
     ) -> bool:
         """
-        Critério simétrico de domínio recorrente ao longo de TODO o histórico CoH3 (2023+):
+        Critério de domínio recorrente ao longo de TODO o histórico CoH3 (2023+):
         - Exige confrontos em >= 2 dias UTC distintos (quando `distinct_days` é informado),
-          evitando que encontros diários/rematches em um único dia entrem em Nêmesis ou Freguês;
-        - Invicto dominante: 0 derrotas e >= 4 vitórias (ex.: 4V-0D / 0V-4D); OU
-        - Domínio sustentado: >= 5 confrontos, saldo >= 3 e >= 60% WR do lado dominante
-          (ex.: 4V-1D, 5V-2D, 6V-3D, 9V-6D, 15V-10D, 24V-13D).
+          evitando que encontros diários/rematches em um único dia entrem em Carrasco ou Freguês;
+        - Em `1v1`/`2v2` (padrão): 0 derrotas com >= 4 vitórias (4V-0D / 0V-4D), OU >= 5 jogos, saldo >= 3 e >= 60% WR;
+        - Em maioria estrita `3v3`/`4v4` (`large_team_majority=True` para Carrasco): régua mais rígida
+          (0V-5D, OU >= 6 jogos, saldo >= 4 e >= 66% WR do Carrasco / <= 34% WR do Veterano).
         """
         if distinct_days is not None and int(distinct_days) < cls.RIVALRY_MIN_DISTINCT_DAYS:
             return False
@@ -810,23 +998,101 @@ class MatchDatabase:
         tot = dom + und
         if tot <= 0 or dom <= und:
             return False
-        if und == 0 and dom >= cls.RIVALRY_ZERO_OPP_MIN_GAMES:
+        zero_min = cls.TEAM_CARRASCO_ZERO_OPP_MIN_GAMES if large_team_majority else cls.RIVALRY_ZERO_OPP_MIN_GAMES
+        if und == 0 and dom >= zero_min:
             return True
+        min_tot = cls.TEAM_CARRASCO_MIN_TOTAL_GAMES if large_team_majority else cls.RIVALRY_MIN_TOTAL_GAMES
+        min_diff = cls.TEAM_CARRASCO_MIN_DIFF if large_team_majority else cls.RIVALRY_MIN_DIFF
+        min_wr = cls.TEAM_CARRASCO_MIN_DOMINANT_WR if large_team_majority else cls.RIVALRY_MIN_DOMINANT_WR
         return (
-            tot >= cls.RIVALRY_MIN_TOTAL_GAMES
-            and (dom - und) >= cls.RIVALRY_MIN_DIFF
-            and (dom * 100.0 / tot) >= cls.RIVALRY_MIN_DOMINANT_WR
+            tot >= min_tot
+            and (dom - und) >= min_diff
+            and (dom * 100.0 / tot) >= min_wr
         )
 
     @classmethod
-    def is_nemesis_record(cls, wins: int, losses: int, *, distinct_days: int | None = None) -> bool:
-        """True quando o Veterano apanha regularmente deste adversário ao longo do histórico CoH3 (2023+)."""
-        return cls.is_rivalry_dominant(losses, wins, distinct_days=distinct_days)
+    def is_nemesis_record(
+        cls,
+        wins: int,
+        losses: int,
+        *,
+        distinct_days: int | None = None,
+        large_team_majority: bool = False,
+    ) -> bool:
+        """True quando o Veterano apanha regularmente deste Carrasco ao longo do histórico CoH3 (2023+)."""
+        return cls.is_rivalry_dominant(
+            losses,
+            wins,
+            distinct_days=distinct_days,
+            large_team_majority=large_team_majority,
+        )
 
     @classmethod
     def is_fregues_record(cls, wins: int, losses: int, *, distinct_days: int | None = None) -> bool:
         """True quando o adversário apanha regularmente do Veterano ao longo do histórico CoH3 (2023+)."""
         return cls.is_rivalry_dominant(wins, losses, distinct_days=distinct_days)
+
+    def _compute_carrasco_rank(
+        self,
+        tracked_profile_ids: list[int],
+        target_opponent_pid: int,
+        up_to_completion_time: int,
+        up_to_match_id: int,
+    ) -> tuple[int, int]:
+        """
+        Calcula a posição `(rank_1_based, total_carrascos)` do adversário no ranking vitalício (2023+)
+        de Carrascos daquele Veterano até `(up_to_completion_time, up_to_match_id)`, inspirado no
+        *Top Nemesis (topStomper)* do coh3stats: pior saldo líquido `losses - wins` é o `CARRASCO #1`.
+        """
+        if not tracked_profile_ids or target_opponent_pid <= 0:
+            return 1, 1
+        placeholders = ",".join("?" for _ in tracked_profile_ids)
+        all_rows = self._connect().execute(
+            f"""
+            SELECT opponent_profile_id, match_id, utc_day, win, mode
+            FROM nemesis_matches
+            WHERE tracked_profile_id IN ({placeholders})
+              AND (completion_time < ? OR (completion_time = ? AND match_id <= ?))
+            """,
+            (*tracked_profile_ids, up_to_completion_time, up_to_completion_time, up_to_match_id),
+        ).fetchall()
+
+        by_opp: dict[int, dict[int, tuple[int, int, str]]] = {}
+        tracked_set = set(tracked_profile_ids)
+        for r in all_rows:
+            op = int(r["opponent_profile_id"] or 0)
+            if op <= 0 or op in tracked_set:
+                continue
+            mid = int(r["match_id"] or 0)
+            opp_map = by_opp.setdefault(op, {})
+            if mid not in opp_map:
+                opp_map[mid] = (int(r["utc_day"] or 0), 1 if int(r["win"] or 0) != 0 else 0, str(r["mode"] or ""))
+
+        ranked: list[tuple[int, int, float, int, int]] = []
+        for op, gmap in by_opp.items():
+            tot = len(gmap)
+            if tot < self.RIVALRY_ZERO_OPP_MIN_GAMES:
+                continue
+            days = len({ud for (ud, _w, _m) in gmap.values()})
+            if days < self.RIVALRY_MIN_DISTINCT_DAYS:
+                continue
+            w = sum(wv for (_ud, wv, _m) in gmap.values())
+            l = tot - w
+            large_g = sum(1 for (_ud, _wv, md) in gmap.values() if self._is_large_team_mode(md))
+            small_g = tot - large_g
+            is_large_maj = large_g > small_g
+            if self.is_nemesis_record(w, l, distinct_days=days, large_team_majority=is_large_maj):
+                wr = (w * 100.0) / tot
+                ranked.append((l - w, l, -wr, -op, op))
+
+        if not ranked:
+            return 1, 1
+        ranked.sort(reverse=True)
+        total_c = len(ranked)
+        for idx, item in enumerate(ranked, start=1):
+            if item[4] == target_opponent_pid:
+                return idx, total_c
+        return total_c, total_c
 
     def _get_head_to_head_rivalry_status(
         self,
@@ -900,22 +1166,48 @@ class MatchDatabase:
 
         wins = sum(1 for g in unique_games if int(g["win"] or 0) != 0)
         losses = total - wins
-        predicate = self.is_nemesis_record if kind == "nemesis" else self.is_fregues_record
-        if not predicate(wins, losses, distinct_days=distinct_days):
+        large_team_games = sum(1 for g in unique_games if self._is_large_team_mode(str(g.get("mode") or "")))
+        small_mode_games = total - large_team_games
+        is_large_majority = (kind == "nemesis") and (large_team_games > small_mode_games)
+
+        if kind == "nemesis":
+            qualifies = self.is_nemesis_record(
+                wins,
+                losses,
+                distinct_days=distinct_days,
+                large_team_majority=is_large_majority,
+            )
+        else:
+            qualifies = self.is_fregues_record(wins, losses, distinct_days=distinct_days)
+        if not qualifies:
             return None
 
         # Identifica a 1ª partida cronológica em que o par atingiu placar + >= 2 dias distintos
         first_trigger_idx: int | None = None
         run_w = 0
         run_l = 0
+        run_large = 0
         seen_days: set[int] = set()
         for idx, g in enumerate(unique_games):
             if int(g["win"] or 0) != 0:
                 run_w += 1
             else:
                 run_l += 1
+            if self._is_large_team_mode(str(g.get("mode") or "")):
+                run_large += 1
             seen_days.add(int(g["utc_day"]))
-            if predicate(run_w, run_l, distinct_days=len(seen_days)):
+            run_tot = run_w + run_l
+            run_small = run_tot - run_large
+            if kind == "nemesis":
+                step_ok = self.is_nemesis_record(
+                    run_w,
+                    run_l,
+                    distinct_days=len(seen_days),
+                    large_team_majority=(run_large > run_small),
+                )
+            else:
+                step_ok = self.is_fregues_record(run_w, run_l, distinct_days=len(seen_days))
+            if step_ok:
                 first_trigger_idx = idx
                 break
 
@@ -948,10 +1240,26 @@ class MatchDatabase:
         latest_alias = (current_opponent_alias or "").strip() or str(unique_games[-1].get("opponent_alias") or "").strip()
         modes_seen = sorted({str(g.get("mode") or "") for g in unique_games if g.get("mode")})
 
+        carrasco_rank = 0
+        total_carrascos = 0
+        is_arch_nemesis = False
+        if kind == "nemesis":
+            carrasco_rank, total_carrascos = self._compute_carrasco_rank(
+                clean_tracked,
+                opp_pid,
+                up_ct,
+                up_mid,
+            )
+            is_arch_nemesis = carrasco_rank == 1
+
         return {
             "triggered": True,
             "kind": kind,
             "is_new_trigger": is_new_trigger,
+            "is_arch_nemesis": is_arch_nemesis,
+            "carrasco_rank": carrasco_rank,
+            "total_carrascos": total_carrascos,
+            "large_team_majority": is_large_majority,
             "tracked_profile_id": clean_tracked[0],
             "opponent_profile_id": opp_pid,
             "opponent_alias": latest_alias,
@@ -1109,12 +1417,14 @@ class MatchDatabase:
         """
         if not rows:
             return 0
-        valid_rows: list[tuple[int, int, int, int, str, str, str, str]] = []
+        valid_rows: list[tuple[int, int, int, int, str, str, str, str, str, str]] = []
         for raw_row in rows:
             if len(raw_row) < 7:
                 continue
             tpid, mid, ct, win, mode, mclean, allies_j = raw_row[:7]
             enemy_bgs_j = raw_row[7] if len(raw_row) >= 8 else ""
+            tfac_raw = raw_row[8] if len(raw_row) >= 9 else ""
+            efacs_raw = raw_row[9] if len(raw_row) >= 10 else ""
             tpid_i = int(tpid)
             mid_i = int(mid)
             ct_i = int(ct)
@@ -1135,6 +1445,12 @@ class MatchDatabase:
                         )
                     except Exception:
                         compact_allies_j = "[]"
+            tfac_s = self._normalize_faction_short(tfac_raw)
+            if isinstance(efacs_raw, list):
+                efacs_norm = sorted(fc for x in efacs_raw if (fc := self._normalize_faction_short(x)))
+                efacs_j = json.dumps(efacs_norm, separators=(",", ":")) if efacs_norm else ""
+            else:
+                efacs_j = str(efacs_raw or "").strip()[:256]
             valid_rows.append(
                 (
                     tpid_i,
@@ -1145,6 +1461,8 @@ class MatchDatabase:
                     str(mclean or "").strip()[:96],
                     compact_allies_j[:1024],
                     str(enemy_bgs_j or "").strip()[:512],
+                    tfac_s,
+                    efacs_j,
                 )
             )
         if not valid_rows:
@@ -1155,8 +1473,9 @@ class MatchDatabase:
             conn.executemany(
                 """
                 INSERT INTO kryptonite_matches (
-                    tracked_profile_id, match_id, completion_time, win, mode, map_clean, allies_json, enemy_bgs_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    tracked_profile_id, match_id, completion_time, win, mode, map_clean,
+                    allies_json, enemy_bgs_json, tracked_faction_short, enemy_factions_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(tracked_profile_id, match_id) DO UPDATE SET
                     enemy_bgs_json = CASE
                         WHEN COALESCE(kryptonite_matches.enemy_bgs_json, '') = '' AND excluded.enemy_bgs_json != ''
@@ -1167,6 +1486,16 @@ class MatchDatabase:
                         WHEN COALESCE(kryptonite_matches.allies_json, '[]') IN ('', '[]') AND excluded.allies_json != '[]'
                         THEN excluded.allies_json
                         ELSE kryptonite_matches.allies_json
+                    END,
+                    tracked_faction_short = CASE
+                        WHEN COALESCE(kryptonite_matches.tracked_faction_short, '') = '' AND excluded.tracked_faction_short != ''
+                        THEN excluded.tracked_faction_short
+                        ELSE kryptonite_matches.tracked_faction_short
+                    END,
+                    enemy_factions_json = CASE
+                        WHEN COALESCE(kryptonite_matches.enemy_factions_json, '') IN ('', '[]') AND excluded.enemy_factions_json != ''
+                        THEN excluded.enemy_factions_json
+                        ELSE kryptonite_matches.enemy_factions_json
                     END
                 """,
                 valid_rows,
@@ -1174,13 +1503,13 @@ class MatchDatabase:
         after = int(conn.execute("SELECT COUNT(*) FROM kryptonite_matches").fetchone()[0] or 0)
         return max(0, after - before)
 
-    # Limiares estatísticos estritos para caracterizar fraqueza FLAGRANTE ('Criptonita') no histórico completo (2023+)
+    # Limiares estatísticos estritos para caracterizar fraqueza 100% TÁTICA ('Criptonita') no histórico completo (2023+)
+    # Zero sobreposição com jogadores individuais (adversários pertencem 100% ao sistema CARRASCO).
     _KRYPTONITE_FLAGRANT_RULES: dict[str, dict[str, float]] = {
-        "map":         {"zero_win_l": 6, "min_n": 10, "min_diff": 6, "max_wr": 36.0, "max_p": 0.045, "min_drop": 14.0},
-        "battlegroup": {"zero_win_l": 5, "min_n": 8,  "min_diff": 5, "max_wr": 30.0, "max_p": 0.030, "min_drop": 12.0},
-        "nemesis":     {"zero_win_l": 5, "min_n": 6,  "min_diff": 5, "max_wr": 30.0, "max_p": 0.040, "min_drop": 0.0},
-        "opponent":    {"zero_win_l": 6, "min_n": 8,  "min_diff": 6, "max_wr": 25.0, "max_p": 0.020, "min_drop": 0.0},
-        "partner":     {"zero_win_l": 6, "min_n": 10, "min_diff": 6, "max_wr": 36.0, "max_p": 0.025, "min_drop": 13.0},
+        "map":         {"zero_win_l": 6, "min_n": 10, "min_diff": 6, "max_wr": 36.0, "max_p": 0.045, "min_drop": 14.0, "taboo_streak": 6, "taboo_min_n": 7},
+        "battlegroup": {"zero_win_l": 5, "min_n": 8,  "min_diff": 5, "max_wr": 30.0, "max_p": 0.030, "min_drop": 12.0, "taboo_streak": 5, "taboo_min_n": 6},
+        "matchup":     {"zero_win_l": 6, "min_n": 10, "min_diff": 6, "max_wr": 35.0, "max_p": 0.035, "min_drop": 14.0, "taboo_streak": 6, "taboo_min_n": 7},
+        "partner":     {"zero_win_l": 6, "min_n": 10, "min_diff": 6, "max_wr": 36.0, "max_p": 0.025, "min_drop": 13.0, "taboo_streak": 6, "taboo_min_n": 7},
     }
 
     @staticmethod
@@ -1213,31 +1542,42 @@ class MatchDatabase:
         *,
         kind: str = "map",
         career_wr_pct: float = 50.0,
+        loss_streak: int = 0,
     ) -> bool:
         """
-        Critério estatístico estrito para disparar Criptonita APENAS quando a fraqueza é FLAGRANTE:
+        Critério estatístico estrito para disparar Criptonita 100% TÁTICA (Mapa, BG, Matchup ou Parceiro):
+        - Rejeita categorias pessoais ('nemesis'/'opponent', que pertencem exclusivamente ao CARRASCO);
         - Rejeita ruído de amostra pequena (ex.: 1V-4D, 2V-4D, 0V-4D);
-        - Combina volume mínimo, saldo negativo mínimo (`losses - wins`), WR% máximo, significância
-          binomial unilateral contra a linha de base do próprio Veterano e queda mínima em pontos percentuais
-          (para Mapa, BG e Parceiro) para evitar falsos positivos em contas com WR geral baixo.
+        - Dispara por Tabu Invicto (`0V` com `l >= zero_win_l`), Tabu Ativo em Sequência (`loss_streak >= taboo_streak`
+          com queda consistente frente ao WR de carreira) ou Domínio Estatístico Flagrante (volume + saldo + WR + binomial + queda pp).
         """
+        if kind not in cls._KRYPTONITE_FLAGRANT_RULES:
+            return False
         w = max(0, int(wins))
         l = max(0, int(losses))
         tot = w + l
         if tot <= 0 or l <= w:
             return False
-        rule = cls._KRYPTONITE_FLAGRANT_RULES.get(kind, cls._KRYPTONITE_FLAGRANT_RULES["map"])
+        rule = cls._KRYPTONITE_FLAGRANT_RULES[kind]
         if w == 0 and l >= int(rule["zero_win_l"]):
             return True
         wr_pct = (w * 100.0) / tot
         diff = l - w
+        base_wr = min(85.0, max(35.0, float(career_wr_pct)))
+        min_drop = float(rule.get("min_drop", 0.0))
+
+        # Tabu ativo em sequência de derrotas seguidas (A2 parcial)
+        taboo_streak = int(rule.get("taboo_streak", 6))
+        taboo_min_n = int(rule.get("taboo_min_n", 7))
+        if int(loss_streak) >= taboo_streak and tot >= taboo_min_n and wr_pct <= float(rule["max_wr"]):
+            if min_drop <= 0.0 or wr_pct <= 15.0 or (base_wr - wr_pct) >= (min_drop * 0.75):
+                return True
+
         if tot < int(rule["min_n"]) or diff < int(rule["min_diff"]) or wr_pct > float(rule["max_wr"]):
             return False
-        base_wr = min(85.0, max(35.0, float(career_wr_pct)))
         base_p = min(0.50, max(0.35, base_wr / 100.0))
         if cls._binomial_le_prob(w, tot, base_p) > float(rule["max_p"]):
             return False
-        min_drop = float(rule.get("min_drop", 0.0))
         if min_drop > 0.0 and wr_pct > 15.0 and (base_wr - wr_pct) < min_drop:
             return False
         return True
@@ -1253,7 +1593,7 @@ class MatchDatabase:
         career_wr_pct: float = 50.0,
     ) -> bool:
         """Wrapper compatível que delega para o critério estrito `is_flagrant_kryptonite`."""
-        eff_kind = kind or ("map" if float(max_wr_pct) >= 32.0 else "opponent")
+        eff_kind = kind or ("map" if float(max_wr_pct) >= 32.0 else "matchup")
         return cls.is_flagrant_kryptonite(wins, losses, kind=eff_kind, career_wr_pct=career_wr_pct)
 
     @staticmethod
@@ -1275,6 +1615,8 @@ class MatchDatabase:
         up_to_match_id: int,
         *,
         current_win: bool = False,
+        current_mode: str = "",
+        current_tracked_faction: str = "",
         current_map_clean: str = "",
         current_map_raw: str = "",
         current_enemy_battlegroups: list[tuple[str, str]] | None = None,
@@ -1282,13 +1624,14 @@ class MatchDatabase:
         current_allies: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         """
-        Avalia em cascata estrita se uma DERROTA Automatch PvP de um Veterano expõe uma 'Criptonita' FLAGRANTE
-        considerando TODO o histórico do jogo desde o lançamento (2023+) e cruzado com o sistema Nêmesis:
+        Avalia em cascata estrita se uma DERROTA Automatch PvP de um Veterano expõe uma 'Criptonita' 100% TÁTICA
+        considerando TODO o histórico do jogo desde o lançamento (2023+), sem jamais repetir nomes de adversários
+        individuais (que pertencem exclusivamente à faixa CARRASCO):
           1. Mapa específico (2023+ em `kryptonite_matches` ∪ `recorded_matches`);
           2. Battlegroup inimigo específico (permanente em `kryptonite_matches.enemy_bgs_json` ∪ `recorded_matches`);
-          3. Adversário / Nêmesis específico (2023+ em `nemesis_matches`, cruzado com trigger Nêmesis);
-          4. Parceiro / aliado específico em último caso (2023+ em `kryptonite_matches` ∪ `recorded_matches`).
-        Retorna apenas o nível mais prioritário acionado (ou None se a derrota não for flagrante).
+          3. Matchup Minha Facção × Facção Inimiga (`1v1` direto ou maioria estrita em `2v2/3v3/4v4`);
+          4. Parceiro / Dupla específica em último caso (2023+ em `kryptonite_matches` ∪ `recorded_matches`).
+        Retorna apenas o nível tático mais prioritário acionado (ou None se a derrota não for flagrante).
         """
         if current_win:
             return None
@@ -1341,14 +1684,14 @@ class MatchDatabase:
             if opid > 0 and opid not in pid_set:
                 opp_alias_by_pid[opid] = str(o.get("alias") or "").strip() or f"ID #{opid}"
 
-        opp_outcomes: dict[int, dict[int, tuple[int, int]]] = {op: {} for op in opp_alias_by_pid}
+        opp_outcomes: dict[int, dict[int, tuple[int, int, str]]] = {op: {} for op in opp_alias_by_pid}
         opp_day_counts: dict[int, dict[int, int]] = {op: {} for op in opp_alias_by_pid}
         if opp_alias_by_pid:
             opp_pids = sorted(opp_alias_by_pid.keys())
             opp_ph = ",".join("?" for _ in opp_pids)
             nem_rows = conn.execute(
                 f"""
-                SELECT opponent_profile_id, match_id, completion_time, utc_day, win
+                SELECT opponent_profile_id, match_id, completion_time, utc_day, win, mode
                 FROM nemesis_matches
                 WHERE tracked_profile_id IN ({pid_ph})
                   AND opponent_profile_id IN ({opp_ph})
@@ -1362,26 +1705,32 @@ class MatchDatabase:
                 if op in opp_outcomes and rm_mid not in opp_outcomes[op]:
                     rm_ct = int(r["completion_time"] or 0)
                     rm_win = 1 if int(r["win"] or 0) else 0
-                    opp_outcomes[op][rm_mid] = (rm_ct, rm_win)
+                    opp_outcomes[op][rm_mid] = (rm_ct, rm_win, str(r["mode"] or ""))
                     ud = int(r["utc_day"] or (rm_ct // 86400))
                     opp_day_counts[op][ud] = opp_day_counts[op].get(ud, 0) + 1
 
         cur_utc_day = ct // 86400
-        active_nemesis_info: dict[int, dict[str, Any]] = {}
         dominant_nemesis_cross: dict[str, Any] | None = None
-        dom_nem_rank: tuple[int, int, int] = (-1, -1, -1)
+        dom_nem_rank: tuple[int, int] = (-1, -1)
         for op, oalias in opp_alias_by_pid.items():
             out_map = opp_outcomes[op]
             if mid not in out_map:
-                out_map[mid] = (ct, 0)
+                out_map[mid] = (ct, 0, str(current_mode or ""))
                 opp_day_counts[op][cur_utc_day] = opp_day_counts[op].get(cur_utc_day, 0) + 1
             else:
-                out_map[mid] = (ct, 0)
-            ow = sum(1 for _c, wv in out_map.values() if wv == 1)
+                out_map[mid] = (ct, 0, out_map[mid][2] or str(current_mode or ""))
+            ow = sum(1 for _c, wv, _m in out_map.values() if wv == 1)
             ol = len(out_map) - ow
-            is_nem = self.is_nemesis_record(ow, ol, distinct_days=len(opp_day_counts[op]))
-            if is_nem:
-                is_flag_nem = self.is_flagrant_kryptonite(ow, ol, kind="nemesis", career_wr_pct=career_wr_pct)
+            large_g = sum(1 for _c, _wv, md in out_map.values() if self._is_large_team_mode(md))
+            small_g = len(out_map) - large_g
+            is_nem = self.is_nemesis_record(
+                ow,
+                ol,
+                distinct_days=len(opp_day_counts[op]),
+                large_team_majority=(large_g > small_g),
+            )
+            if is_nem and ol > ow:
+                plain_out = {k_m: (v_c, v_w) for k_m, (v_c, v_w, _v_md) in out_map.items()}
                 info = {
                     "opponent_profile_id": op,
                     "opponent_alias": oalias,
@@ -1389,15 +1738,12 @@ class MatchDatabase:
                     "losses": ol,
                     "total": ow + ol,
                     "same_day_games": int(opp_day_counts[op].get(cur_utc_day, 0)),
-                    "is_flagrant": is_flag_nem,
-                    "loss_streak": self._compute_loss_streak(out_map),
+                    "loss_streak": self._compute_loss_streak(plain_out),
                 }
-                active_nemesis_info[op] = info
-                if ol > ow:
-                    rk = (1 if is_flag_nem else 0, ol - ow, ol)
-                    if rk > dom_nem_rank:
-                        dom_nem_rank = rk
-                        dominant_nemesis_cross = info
+                rk = (ol - ow, ol)
+                if rk > dom_nem_rank:
+                    dom_nem_rank = rk
+                    dominant_nemesis_cross = info
 
         def _build_result(
             *,
@@ -1409,11 +1755,10 @@ class MatchDatabase:
             loss_streak: int = 0,
             bg_key: str = "",
             target_profile_id: int = 0,
-            is_nemesis: bool = False,
-            nemesis_same_day_games: int = 0,
             attach_nemesis_cross: bool = False,
         ) -> dict[str, Any]:
             tot = wins + losses
+            is_taboo = (wins == 0) or (int(loss_streak or 0) >= int(self._KRYPTONITE_FLAGRANT_RULES.get(kind, {}).get("taboo_streak", 6)))
             res: dict[str, Any] = {
                 "triggered": True,
                 "priority": priority,
@@ -1428,11 +1773,10 @@ class MatchDatabase:
                 "win_rate": round((wins * 100.0) / tot, 1) if tot > 0 else 0.0,
                 "career_win_rate": career_wr_pct,
                 "loss_streak": int(loss_streak or 0),
-                "is_nemesis": bool(is_nemesis),
-                "nemesis_same_day_games": int(nemesis_same_day_games or 0),
-                "flagrant_nemesis_opp_pids": sorted(
-                    op_id for op_id, ninfo in active_nemesis_info.items() if ninfo.get("is_flagrant")
-                ),
+                "is_active_taboo": bool(is_taboo),
+                "is_nemesis": False,
+                "nemesis_same_day_games": 0,
+                "flagrant_nemesis_opp_pids": [],
             }
             if attach_nemesis_cross and dominant_nemesis_cross is not None:
                 res["nemesis_cross"] = dict(dominant_nemesis_cross)
@@ -1481,14 +1825,15 @@ class MatchDatabase:
             map_outcomes[mid] = (ct, 0)
             m_wins = sum(1 for _c, wv in map_outcomes.values() if wv == 1)
             m_losses = len(map_outcomes) - m_wins
-            if self.is_flagrant_kryptonite(m_wins, m_losses, kind="map", career_wr_pct=career_wr_pct):
+            m_streak = self._compute_loss_streak(map_outcomes)
+            if self.is_flagrant_kryptonite(m_wins, m_losses, kind="map", career_wr_pct=career_wr_pct, loss_streak=m_streak):
                 return _build_result(
                     priority=1,
                     kind="map",
                     label=disp_map,
                     wins=m_wins,
                     losses=m_losses,
-                    loss_streak=self._compute_loss_streak(map_outcomes),
+                    loss_streak=m_streak,
                     attach_nemesis_cross=True,
                 )
 
@@ -1584,7 +1929,8 @@ class MatchDatabase:
                 out_map[mid] = (ct, 0)
                 bw = sum(1 for _c, wv in out_map.values() if wv == 1)
                 bl = len(out_map) - bw
-                if self.is_flagrant_kryptonite(bw, bl, kind="battlegroup", career_wr_pct=career_wr_pct):
+                b_streak = self._compute_loss_streak(out_map)
+                if self.is_flagrant_kryptonite(bw, bl, kind="battlegroup", career_wr_pct=career_wr_pct, loss_streak=b_streak):
                     wr = (bw * 100.0) / (bw + bl)
                     rank_key = (bl - bw, bl, -wr)
                     if rank_key > best_bg_rank:
@@ -1596,44 +1942,125 @@ class MatchDatabase:
                             bg_key=bk,
                             wins=bw,
                             losses=bl,
-                            loss_streak=self._compute_loss_streak(out_map),
+                            loss_streak=b_streak,
                             attach_nemesis_cross=True,
                         )
             if best_bg is not None:
                 return best_bg
 
         # ------------------------------------------------------------------
-        # Prioridade 3: ADVERSÁRIO / NÊMESIS ESPECÍFICO (histórico completo desde 2023)
+        # Prioridade 3: MATCHUP DE FACÇÃO — Minha Facção × Facção Inimiga (100% Tático)
         # ------------------------------------------------------------------
-        if opp_alias_by_pid:
-            best_opp: dict[str, Any] | None = None
-            best_opp_rank: tuple[int, int, int, float] = (-1, -1, -1, -1.0)
-            for op, oalias in opp_alias_by_pid.items():
-                out_map = opp_outcomes[op]
-                out_map[mid] = (ct, 0)
-                ow = sum(1 for _c, wv in out_map.values() if wv == 1)
-                ol = len(out_map) - ow
-                nem_info = active_nemesis_info.get(op)
-                is_nem = nem_info is not None
-                eff_kind = "nemesis" if is_nem else "opponent"
-                if self.is_flagrant_kryptonite(ow, ol, kind=eff_kind, career_wr_pct=career_wr_pct):
-                    wr = (ow * 100.0) / (ow + ol)
-                    rank_key = (1 if is_nem else 0, ol - ow, ol, -wr)
-                    if rank_key > best_opp_rank:
-                        best_opp_rank = rank_key
-                        best_opp = _build_result(
-                            priority=3,
-                            kind=eff_kind,
-                            label=oalias,
-                            target_profile_id=op,
-                            wins=ow,
-                            losses=ol,
-                            loss_streak=self._compute_loss_streak(out_map),
-                            is_nemesis=is_nem,
-                            nemesis_same_day_games=int(nem_info.get("same_day_games", 0)) if nem_info else 0,
+        eff_mode = str(current_mode or "").strip()
+        my_fac = self._normalize_faction_short(current_tracked_faction)
+        cur_bg_keys = [str(bk or "").strip() for bk, _bn in (current_enemy_battlegroups or ()) if bk]
+        cur_efacs = self._extract_enemy_faction_shorts(current_opponents, cur_bg_keys, eff_mode)
+        if (not eff_mode or not my_fac or not cur_efacs):
+            cur_row = conn.execute(
+                f"""
+                SELECT mode, tracked_faction_short, tracked_faction, opponents_json
+                FROM recorded_matches
+                WHERE tracked_profile_id IN ({pid_ph}) AND match_id = ?
+                LIMIT 1
+                """,
+                (*clean_pids, mid),
+            ).fetchone()
+            if cur_row:
+                if not eff_mode:
+                    eff_mode = str(cur_row["mode"] or "").strip()
+                if not my_fac:
+                    my_fac = self._normalize_faction_short(cur_row["tracked_faction_short"] or cur_row["tracked_faction"])
+                if not cur_efacs:
+                    try:
+                        cur_efacs = self._extract_enemy_faction_shorts(
+                            json.loads(cur_row["opponents_json"] or "[]"),
+                            cur_bg_keys,
+                            eff_mode,
                         )
-            if best_opp is not None:
-                return best_opp
+                    except Exception:
+                        cur_efacs = []
+
+        target_efac = self._dominant_enemy_faction_for_mode(eff_mode, cur_efacs)
+        if my_fac and target_efac and eff_mode in AUTOMATCH_MODES:
+            scope_modes = ("1v1",) if eff_mode == "1v1" else tuple(m for m in AUTOMATCH_MODES if m != "1v1")
+            scope_ph = ",".join("?" for _ in scope_modes)
+            mu_outcomes: dict[int, tuple[int, int]] = {}
+
+            km_mu_rows = conn.execute(
+                f"""
+                SELECT match_id, completion_time, win, mode, tracked_faction_short, enemy_factions_json, enemy_bgs_json
+                FROM kryptonite_matches
+                WHERE tracked_profile_id IN ({pid_ph})
+                  AND mode IN ({scope_ph})
+                  AND COALESCE(tracked_faction_short, '') != ''
+                  AND (completion_time < ? OR (completion_time = ? AND match_id <= ?))
+                """,
+                (*clean_pids, *scope_modes, ct, ct, mid),
+            ).fetchall()
+            for r in km_mu_rows:
+                if self._normalize_faction_short(r["tracked_faction_short"]) != my_fac:
+                    continue
+                rm_mode = str(r["mode"] or "").strip()
+                ef_list: list[str] = []
+                raw_efj = str(r["enemy_factions_json"] or "").strip()
+                if raw_efj and raw_efj != "[]":
+                    try:
+                        parsed_ef = json.loads(raw_efj)
+                        if isinstance(parsed_ef, list):
+                            ef_list = [fc for x in parsed_ef if (fc := self._normalize_faction_short(x))]
+                    except Exception:
+                        ef_list = []
+                if not ef_list and rm_mode == "1v1" and r["enemy_bgs_json"]:
+                    try:
+                        parsed_bgs = json.loads(r["enemy_bgs_json"] or "[]")
+                        if isinstance(parsed_bgs, list):
+                            ef_list = self._extract_enemy_faction_shorts([], [str(x) for x in parsed_bgs], "1v1")
+                    except Exception:
+                        ef_list = []
+                if self._dominant_enemy_faction_for_mode(rm_mode, ef_list) == target_efac:
+                    mu_outcomes[int(r["match_id"])] = (int(r["completion_time"] or 0), 1 if int(r["win"] or 0) else 0)
+
+            rec_mu_rows = conn.execute(
+                f"""
+                SELECT match_id, completion_time, win, mode, tracked_faction_short, tracked_faction, opponents_json
+                FROM recorded_matches
+                WHERE tracked_profile_id IN ({pid_ph})
+                  AND mode IN ({scope_ph})
+                  AND COALESCE(opponents_json, '[]') NOT IN ('', '[]')
+                  AND (completion_time < ? OR (completion_time = ? AND match_id <= ?))
+                """,
+                (*clean_pids, *scope_modes, ct, ct, mid),
+            ).fetchall()
+            for r in rec_mu_rows:
+                rm_mid = int(r["match_id"])
+                if rm_mid in mu_outcomes:
+                    continue
+                if self._normalize_faction_short(r["tracked_faction_short"] or r["tracked_faction"]) != my_fac:
+                    continue
+                rm_mode = str(r["mode"] or "").strip()
+                try:
+                    opps_p = json.loads(r["opponents_json"] or "[]")
+                except Exception:
+                    continue
+                ef_list = self._extract_enemy_faction_shorts(opps_p, None, rm_mode)
+                if self._dominant_enemy_faction_for_mode(rm_mode, ef_list) == target_efac:
+                    mu_outcomes[rm_mid] = (int(r["completion_time"] or 0), 1 if int(r["win"] or 0) else 0)
+
+            mu_outcomes[mid] = (ct, 0)
+            mu_w = sum(1 for _c, wv in mu_outcomes.values() if wv == 1)
+            mu_l = len(mu_outcomes) - mu_w
+            mu_streak = self._compute_loss_streak(mu_outcomes)
+            if self.is_flagrant_kryptonite(mu_w, mu_l, kind="matchup", career_wr_pct=career_wr_pct, loss_streak=mu_streak):
+                mu_label = f"{my_fac} vs {target_efac} (1v1)" if eff_mode == "1v1" else f"{my_fac} vs {target_efac}"
+                return _build_result(
+                    priority=3,
+                    kind="matchup",
+                    label=mu_label,
+                    wins=mu_w,
+                    losses=mu_l,
+                    loss_streak=mu_streak,
+                    attach_nemesis_cross=True,
+                )
 
         # ------------------------------------------------------------------
         # Prioridade 4 (último caso): PARCEIRO / ALIADO ESPECÍFICO (desde 2023)
@@ -1689,7 +2116,8 @@ class MatchDatabase:
                 out_map[mid] = (ct, 0)
                 aw = sum(1 for _c, wv in out_map.values() if wv == 1)
                 al_l = len(out_map) - aw
-                if self.is_flagrant_kryptonite(aw, al_l, kind="partner", career_wr_pct=career_wr_pct):
+                a_streak = self._compute_loss_streak(out_map)
+                if self.is_flagrant_kryptonite(aw, al_l, kind="partner", career_wr_pct=career_wr_pct, loss_streak=a_streak):
                     wr = (aw * 100.0) / (aw + al_l)
                     rank_key = (al_l - aw, al_l, -wr)
                     if rank_key > best_ally_rank:
@@ -1701,7 +2129,7 @@ class MatchDatabase:
                             target_profile_id=ap,
                             wins=aw,
                             losses=al_l,
-                            loss_streak=self._compute_loss_streak(out_map),
+                            loss_streak=a_streak,
                             attach_nemesis_cross=True,
                         )
             if best_ally is not None:

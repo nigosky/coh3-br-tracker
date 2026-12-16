@@ -1616,11 +1616,13 @@ def _draw_two_team_columns(
     is_duel: bool = False,
     has_any_bg: bool = False,
     nemesis_opponent_pids: set[int] | None = None,
+    arch_nemesis_opponent_pids: set[int] | None = None,
     fregues_opponent_pids: set[int] | None = None,
     smurf_opponent_pids: set[int] | None = None,
 ) -> None:
     """Desenha as duas colunas amplas (Allies à esquerda, Axis à direita) com Battlegroup tático sob o nick."""
     nem_pids = nemesis_opponent_pids or set()
+    arch_nem_pids = arch_nemesis_opponent_pids or set()
     freg_pids = fregues_opponent_pids or set()
     smurf_pids = smurf_opponent_pids or set()
     hdr_bg = (30, 26, 18, 255) if is_duel else (22, 24, 30, 255)
@@ -1759,12 +1761,13 @@ def _draw_two_team_columns(
                 img.paste(vet_ic, (badge_cursor_x, alias_y + 1), vet_ic)
                 badge_cursor_x += badge_sz + 5
             if is_nemesis_opp:
+                is_arch_opp = pl_pid in arch_nem_pids
                 nb_y = alias_y + 2
                 draw.rounded_rectangle(
                     (badge_cursor_x, nb_y, badge_cursor_x + nem_badge_sz, nb_y + nem_badge_sz),
                     radius=4,
-                    fill=(159, 18, 57, 255),
-                    outline=(251, 113, 133, 200),
+                    fill=(190, 18, 60, 255) if is_arch_opp else (159, 18, 57, 255),
+                    outline=(251, 191, 36, 235) if is_arch_opp else (251, 113, 133, 200),
                     width=1,
                 )
                 _draw_nemesis_swords_icon(
@@ -1772,7 +1775,7 @@ def _draw_two_team_columns(
                     badge_cursor_x + nem_badge_sz / 2.0,
                     nb_y + nem_badge_sz / 2.0,
                     size=11,
-                    color=(255, 241, 242, 255),
+                    color=(253, 224, 71, 255) if is_arch_opp else (255, 241, 242, 255),
                 )
                 badge_cursor_x += nem_badge_sz + 5
             if is_fregues_opp:
@@ -1878,17 +1881,18 @@ def _draw_nemesis_footer_bar(
     fallback_tracked_alias: str,
     is_duel: bool = False,
 ) -> None:
-    """Desenha a faixa tática inferior de Nemesis (1v1, 2v2, 3v3 e 4v4 Automatch — até 2 linhas compactas)."""
+    """Desenha a faixa tática inferior de CARRASCO (1v1, 2v2, 3v3 e 4v4 Automatch — até 2 linhas compactas)."""
     if not nemesis_entries:
         return
 
     visible = nemesis_entries[:2]
     extra_rivals = max(0, len(nemesis_entries) - len(visible))
     any_new = any(bool(n.get("is_new_trigger")) for n in visible)
+    any_arch = any(bool(n.get("is_arch_nemesis")) or int(n.get("carrasco_rank", 0) or 0) == 1 for n in visible)
 
     bg_col = (36, 18, 22, 255) if not is_duel else (42, 24, 18, 255)
-    top_border = (190, 38, 68, 220) if any_new else (136, 36, 56, 200)
-    left_bar = (244, 63, 94, 255) if any_new else (225, 29, 72, 255)
+    top_border = (245, 158, 11, 225) if any_arch else ((190, 38, 68, 220) if any_new else (136, 36, 56, 200))
+    left_bar = (244, 63, 94, 255) if (any_new or any_arch) else (225, 29, 72, 255)
 
     draw.rectangle((0, y_bar, width, y_bar + bar_h), fill=bg_col)
     draw.line([(0, y_bar), (width, y_bar)], fill=top_border, width=2)
@@ -1896,9 +1900,17 @@ def _draw_nemesis_footer_bar(
 
     row_h = 34 if len(visible) > 1 else bar_h
     base_y = y_bar + (3 if len(visible) > 1 else 0)
-    badge_fnt = pick_font("NOVO NEMESIS", size=13, bold=True, condensed=True)
+    badge_fnt = pick_font("NOVO CARRASCO #1", size=13, bold=True, condensed=True)
+
+    def _carrasco_badge_text(entry: dict[str, Any]) -> str:
+        is_n = bool(entry.get("is_new_trigger"))
+        is_a = bool(entry.get("is_arch_nemesis")) or int(entry.get("carrasco_rank", 0) or 0) == 1
+        if is_a:
+            return "NOVO CARRASCO #1" if is_n else "CARRASCO #1"
+        return "NOVO CARRASCO" if is_n else "CARRASCO"
+
     uniform_pill_w = max(
-        int(text_width(draw, "NOVO NEMESIS" if bool(n.get("is_new_trigger")) else "NEMESIS", badge_fnt) + 34)
+        int(text_width(draw, _carrasco_badge_text(n), badge_fnt) + 34)
         for n in visible
     )
 
@@ -1908,25 +1920,26 @@ def _draw_nemesis_footer_bar(
             draw.line([(16, ry), (width - 16, ry)], fill=(78, 28, 40, 200), width=1)
 
         is_new = bool(nem.get("is_new_trigger"))
+        is_arch = bool(nem.get("is_arch_nemesis")) or int(nem.get("carrasco_rank", 0) or 0) == 1
         wins = int(nem.get("wins", 0) or 0)
         losses = int(nem.get("losses", 0) or 0)
         total = int(nem.get("total", wins + losses) or (wins + losses))
-        same_day = int(nem.get("same_day_games", 0) or 0)
         wr_pct = int(round(float(nem.get("win_rate", 0.0) or 0.0)))
         opp_pid = int(nem.get("opponent_profile_id", 0) or 0)
         raw_opp = str(nem.get("opponent_alias") or "").strip()
         opp_alias = raw_opp if raw_opp else (f"ID #{opp_pid}" if opp_pid > 0 else "Oponente")
         br_alias = str(nem.get("tracked_alias") or fallback_tracked_alias or "Veterano").strip()
 
-        # Pílula de destaque à esquerda (largura uniforme em múltiplas linhas para alinhamento perfeito)
-        badge_txt = "NOVO NEMESIS" if is_new else "NEMESIS"
+        # Pílula CARRASCO / CARRASCO #1 à esquerda (largura uniforme em múltiplas linhas)
+        badge_txt = _carrasco_badge_text(nem)
         badge_tw = text_width(draw, badge_txt, badge_fnt)
         pill_x = 20
         pill_h = 24
         pill_y = ry + (row_h - pill_h) // 2 + (1 if len(visible) == 1 else 0)
         pill_w = uniform_pill_w
-        pill_fill = (190, 18, 60, 255) if is_new else (136, 19, 55, 255)
-        pill_outline = (251, 113, 133, 210) if is_new else (225, 29, 72, 180)
+        pill_fill = (190, 18, 60, 255) if (is_new or is_arch) else (136, 19, 55, 255)
+        pill_outline = (251, 191, 36, 235) if is_arch else ((251, 113, 133, 210) if is_new else (225, 29, 72, 180))
+        swords_col = (253, 224, 71, 255) if is_arch else (255, 241, 242, 255)
         draw.rounded_rectangle(
             (pill_x, pill_y, pill_x + pill_w, pill_y + pill_h),
             radius=6,
@@ -1936,10 +1949,10 @@ def _draw_nemesis_footer_bar(
         )
         content_w = 18 + badge_tw
         content_x = pill_x + (pill_w - content_w) / 2.0
-        _draw_nemesis_swords_icon(draw, content_x + 6, pill_y + pill_h / 2, size=13, color=(255, 241, 242, 255))
+        _draw_nemesis_swords_icon(draw, content_x + 6, pill_y + pill_h / 2, size=13, color=swords_col)
         draw.text((content_x + 18, pill_y + 4), badge_txt, font=badge_fnt, fill=(255, 241, 242, 255))
 
-        # Metadados à direita (WR% + contagem histórica 2023+ + sequência ou ano inicial + rivais extras)
+        # Metadados à direita (WR% + contagem histórica 2023+ + sequência ou ano inicial + carrascos extras)
         loss_streak = int(nem.get("loss_streak", 0) or 0)
         since_year = int(nem.get("since_year", 0) or 0)
         meta_parts = [f"{wr_pct}% WR", f"{total} jogos"]
@@ -1948,7 +1961,7 @@ def _draw_nemesis_footer_bar(
         elif since_year >= 2023:
             meta_parts.append(f"desde {since_year}")
         if idx == len(visible) - 1 and extra_rivals > 0:
-            lbl_extra = "rival" if extra_rivals == 1 else "rivais"
+            lbl_extra = "carrasco" if extra_rivals == 1 else "carrascos"
             meta_parts.append(f"+{extra_rivals} {lbl_extra}")
         meta_txt = "  •  ".join(meta_parts)
 
@@ -1969,23 +1982,19 @@ def _draw_nemesis_footer_bar(
         score_fnt = pick_font("99V - 99D", size=16, bold=True, condensed=True)
         vs_fnt = pick_font(vs_str, size=14, bold=False)
 
-        is_krypt_nem = bool(nem.get("is_kryptonite"))
-        krypt_icon_w = 18 if is_krypt_nem else 0
-
         fixed_score_w = (
             text_width(draw, w_str, score_fnt)
             + text_width(draw, sep_str, score_fnt)
             + text_width(draw, l_str, score_fnt)
             + text_width(draw, vs_str, vs_fnt)
             + 12
-            + krypt_icon_w
         )
         name_budget = max(80, int(avail_px - fixed_score_w))
         br_max = max(50, int(name_budget * 0.48))
         opp_max = max(50, int(name_budget - br_max))
 
         br_disp, br_fnt = truncate_to_px(draw, br_alias, max_px=br_max, size=15, bold=True)
-        opp_disp, opp_fnt = truncate_to_px(draw, opp_alias, max_px=opp_max, size=15, bold=False)
+        opp_disp, opp_fnt = truncate_to_px(draw, opp_alias, max_px=opp_max, size=15, bold=is_arch)
 
         ty_name = ry + (row_h - 18) // 2
         ty_score = ry + (row_h - 19) // 2
@@ -2005,11 +2014,7 @@ def _draw_nemesis_footer_bar(
         draw.text((cursor_x, ty_name + 1), vs_str, font=vs_fnt, fill=(180, 154, 162, 255))
         cursor_x += text_width(draw, vs_str, vs_fnt)
 
-        if is_krypt_nem:
-            _draw_kryptonite_crystal_icon(draw, cursor_x + 6, ry + row_h / 2.0, size=13, color=(236, 252, 203, 255))
-            cursor_x += krypt_icon_w
-
-        draw.text((cursor_x, ty_name), opp_disp, font=opp_fnt, fill=(241, 245, 249, 255))
+        draw.text((cursor_x, ty_name), opp_disp, font=opp_fnt, fill=(254, 240, 138, 255) if is_arch else (241, 245, 249, 255))
 
 
 def _draw_fregues_target_icon(
@@ -2313,8 +2318,7 @@ def _draw_kryptonite_crystal_icon(
 _KRYPTONITE_KIND_LABELS: dict[str, str] = {
     "map": "Mapa",
     "battlegroup": "BG",
-    "nemesis": "Nêmesis",
-    "opponent": "Rival",
+    "matchup": "Matchup",
     "partner": "Parceiro",
 }
 
@@ -2360,8 +2364,7 @@ def _draw_kryptonite_footer_bar(
             draw.line([(16, ry), (width - 16, ry)], fill=(68, 86, 26, 200), width=1)
 
         kind = str(krypt.get("kind") or "map").strip().lower()
-        is_nem_kind = kind == "nemesis" or bool(krypt.get("is_nemesis"))
-        kind_lbl = _KRYPTONITE_KIND_LABELS.get("nemesis" if is_nem_kind else kind, "Alvo")
+        kind_lbl = _KRYPTONITE_KIND_LABELS.get(kind, "Tática")
         target_label = str(krypt.get("label") or "Desconhecido").strip()
         bg_key = str(krypt.get("bg_key") or "").strip()
         wins = int(krypt.get("wins", 0) or 0)
@@ -2369,7 +2372,7 @@ def _draw_kryptonite_footer_bar(
         total = int(krypt.get("total", wins + losses) or (wins + losses))
         wr_pct = int(round(float(krypt.get("win_rate", 0.0) or 0.0)))
         loss_streak = int(krypt.get("loss_streak", 0) or 0)
-        has_nem_combo = isinstance(krypt.get("nemesis_cross"), dict) and not is_nem_kind
+        has_nem_combo = isinstance(krypt.get("nemesis_cross"), dict)
         br_alias = str(krypt.get("tracked_alias") or fallback_tracked_alias or "Veterano").strip()
 
         # Pílula CRIPTONITA à esquerda (oliva tóxico + borda verde-ácido radioativo)
@@ -2386,12 +2389,14 @@ def _draw_kryptonite_footer_bar(
         _draw_kryptonite_crystal_icon(draw, content_x + 6, pill_y + pill_h / 2.0, size=13, color=(247, 254, 231, 255))
         draw.text((content_x + 18, pill_y + 4), badge_txt, font=badge_fnt, fill=(247, 254, 231, 255))
 
-        # Metadados à direita (WR% + jogos + combo Nêmesis ou sequência de derrotas + extras)
+        # Metadados à direita (WR% + jogos + destaque de Tabu/Sequência de derrotas + combo Carrasco + extras)
         meta_parts = [f"{wr_pct}% WR", f"{total} jogos"]
-        if has_nem_combo:
-            meta_parts.append("+Nêmesis")
+        if wins == 0 and losses >= 5:
+            meta_parts.append(f"TABU 0V ({losses}D)")
         elif loss_streak >= 4:
             meta_parts.append(f"{loss_streak}D seg.")
+        if has_nem_combo:
+            meta_parts.append("+Carrasco")
         if idx == len(visible) - 1 and extra_entries > 0:
             meta_parts.append(f"+{extra_entries}")
         meta_txt = "  •  ".join(meta_parts)
@@ -2406,7 +2411,7 @@ def _draw_kryptonite_footer_bar(
             fill=(253, 164, 175, 255) if has_nem_combo else (217, 249, 157, 255),
         )
 
-        # Bloco central: <Veterano>  •  [espadas] <Tipo:> [ícone BG] <Alvo>   <W>V - <L>D
+        # Bloco central: <Veterano>  •  <Tipo:> [ícone BG] <Alvo Tático>   <W>V - <L>D
         cursor_x = pill_x + pill_w + 16
         avail_px = max(160, int(meta_x - cursor_x - 18))
 
@@ -2421,11 +2426,9 @@ def _draw_kryptonite_footer_bar(
 
         bg_icon_im = get_battlegroup_icon(bg_key, size=18) if (kind == "battlegroup" and bg_key) else None
         bg_icon_w = 23 if bg_icon_im is not None else 0
-        nem_icon_w = 18 if is_nem_kind else 0
 
         fixed_w = (
             text_width(draw, sep_dot, sep_fnt)
-            + nem_icon_w
             + text_width(draw, kind_prefix, kind_fnt)
             + bg_icon_w
             + 14
@@ -2454,15 +2457,11 @@ def _draw_kryptonite_footer_bar(
         draw.text((cursor_x, ty_name + 1), sep_dot, font=sep_fnt, fill=(124, 148, 58, 255))
         cursor_x += text_width(draw, sep_dot, sep_fnt)
 
-        if is_nem_kind:
-            _draw_nemesis_swords_icon(draw, cursor_x + 6, ry + row_h / 2.0, size=12, color=(251, 113, 133, 255))
-            cursor_x += nem_icon_w
-
         draw.text(
             (cursor_x, ty_name + 1),
             kind_prefix,
             font=kind_fnt,
-            fill=(251, 113, 133, 255) if is_nem_kind else (190, 242, 100, 255),
+            fill=(190, 242, 100, 255),
         )
         cursor_x += text_width(draw, kind_prefix, kind_fnt)
 
@@ -2536,6 +2535,12 @@ def render_single_match_card_png(
         int(n.get("opponent_profile_id", 0) or 0)
         for n in nemesis_entries
         if int(n.get("opponent_profile_id", 0) or 0) > 0
+    }
+    arch_nemesis_opp_pids = {
+        int(n.get("opponent_profile_id", 0) or 0)
+        for n in nemesis_entries
+        if int(n.get("opponent_profile_id", 0) or 0) > 0
+        and (bool(n.get("is_arch_nemesis")) or int(n.get("carrasco_rank", 0) or 0) == 1)
     }
     fregues_opp_pids = {
         int(f.get("opponent_profile_id", 0) or 0)
@@ -2643,6 +2648,7 @@ def render_single_match_card_png(
         is_duel=is_duel,
         has_any_bg=has_any_bg,
         nemesis_opponent_pids=nemesis_opp_pids,
+        arch_nemesis_opponent_pids=arch_nemesis_opp_pids,
         fregues_opponent_pids=fregues_opp_pids,
         smurf_opponent_pids=smurf_opp_pids,
     )

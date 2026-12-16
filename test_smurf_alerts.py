@@ -857,7 +857,7 @@ class TestRealTimeSmurfAlerts(unittest.TestCase):
             self.assertEqual(scored["rivalry_kryptonite"]["pts"], 16.0)
             self.assertEqual(scored["rivalry_kryptonite"]["shared_nemeses"], 1)
             self.assertEqual(scored["rivalry_kryptonite"]["shared_fregueses"], 1)
-            self.assertTrue(any("Nêmesis/Freguês comum" in r for r in scored["top_reasons"]))
+            self.assertTrue(any("Carrasco/Freguês comum" in r for r in scored["top_reasons"]))
             self.assertTrue(any("Criptonitas/Matchups" in r for r in scored["top_reasons"]))
 
             # Anti-FP: conta com rivalidades invertidas e sem âncoras NUNCA dispara alerta

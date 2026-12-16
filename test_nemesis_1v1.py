@@ -600,6 +600,88 @@ class TestNemesisAndFreguesLifetime(unittest.TestCase):
             self.assertEqual(status_freg_2026["since_year"], 2023)
             self.assertEqual(status_freg_2026["opponent_alias"], "Fregues2023NewNick")
 
+    def test_carrasco_stricter_3v3_4v4_thresholds_and_arch_carrasco_rank_1(self) -> None:
+        # 1) B2: Em maioria estrita 3v3/4v4, 0V-4D, 1V-4D e 2V-5D NÃO disparam Carrasco, mas 0V-5D, 1V-5D e 1V-7D disparam!
+        self.assertFalse(MatchDatabase.is_nemesis_record(0, 4, distinct_days=3, large_team_majority=True))
+        self.assertFalse(MatchDatabase.is_nemesis_record(1, 4, distinct_days=3, large_team_majority=True))
+        self.assertFalse(MatchDatabase.is_nemesis_record(2, 5, distinct_days=4, large_team_majority=True))
+        self.assertTrue(MatchDatabase.is_nemesis_record(0, 5, distinct_days=3, large_team_majority=True))
+        self.assertTrue(MatchDatabase.is_nemesis_record(1, 5, distinct_days=3, large_team_majority=True))
+        self.assertTrue(MatchDatabase.is_nemesis_record(1, 7, distinct_days=4, large_team_majority=True))
+
+        # Em 1v1/2v2 (large_team_majority=False), 0V-4D e 1V-4D continuam disparando Carrasco normalmente
+        self.assertTrue(MatchDatabase.is_nemesis_record(0, 4, distinct_days=2, large_team_majority=False))
+        self.assertTrue(MatchDatabase.is_nemesis_record(1, 4, distinct_days=2, large_team_majority=False))
+
+        # 2) B1: Ranking vitalício de Carrasco (#1 vs #2) inspirado no Top Nemesis (topStomper) do coh3stats
+        day_base = 20_500 * 86400
+        with tempfile.TemporaryDirectory() as td:
+            db = MatchDatabase(Path(td) / "carrasco_rank.db")
+            sid_minor = "76561198000777111"
+            sid_arch = "76561198000777222"
+            sid_stack_noise = "76561198000777333"
+
+            # Stack noise em 3v3: 1V-4D em 5 dias distintos -> bloqueado pela régua B2 de 3v3/4v4!
+            for idx in range(5):
+                m_st = _make_match(
+                    9100 + idx,
+                    1088455,
+                    "luiz_fmh",
+                    [(777333, "StackCasual3v3", sid_stack_noise)],
+                    day_base + idx * 86400,
+                    win=(idx == 0),
+                    mode="Team Games (3v3)",
+                )
+                db.insert_match(m_st)
+            self.assertIsNone(
+                db.get_nemesis_status([1088455], 777333, day_base + 5 * 86400, 9104, "StackCasual3v3", sid_stack_noise)
+            )
+
+            # Carrasco #2 em 1v1: 1V-4D (saldo -3)
+            for idx in range(5):
+                m_c2 = _make_match(
+                    9200 + idx,
+                    1088455,
+                    "luiz_fmh",
+                    [(777111, "CarrascoDois", sid_minor)],
+                    day_base + idx * 86400,
+                    win=(idx == 0),
+                    mode="1v1",
+                )
+                db.insert_match(m_c2)
+
+            # Carrasco #1 em 3v3 (caso real Purificador: 1V-7D, saldo -6 -> passa régua 3v3/4v4 e assume #1 da carreira!)
+            last_m = None
+            for idx in range(8):
+                m_c1 = _make_match(
+                    9300 + idx,
+                    1088455,
+                    "luiz_fmh",
+                    [(777222, "Purificador", sid_arch), (777111, "CarrascoDois", sid_minor)] if idx == 7 else [(777222, "Purificador", sid_arch)],
+                    day_base + (10 + idx) * 86400,
+                    win=(idx == 0),
+                    mode="Team Games (3v3)",
+                )
+                db.insert_match(m_c1)
+                last_m = m_c1
+            assert last_m is not None
+
+            grp = {"match_id": 9307, "primary": dict(last_m), "records": [dict(last_m)]}
+            carrascos = enrich_group_with_nemesis(db, grp)
+            self.assertEqual(len(carrascos), 2)
+            self.assertEqual(carrascos[0]["opponent_alias"], "Purificador")
+            self.assertTrue(carrascos[0]["is_arch_nemesis"])
+            self.assertEqual(carrascos[0]["carrasco_rank"], 1)
+            self.assertEqual(carrascos[0]["total_carrascos"], 2)
+
+            self.assertEqual(carrascos[1]["opponent_alias"], "CarrascoDois")
+            self.assertFalse(carrascos[1]["is_arch_nemesis"])
+            self.assertEqual(carrascos[1]["carrasco_rank"], 2)
+
+            ap = card_renderer.SteamAvatarProvider(db, allow_network=False)
+            png = card_renderer.render_single_match_card_png(grp, ap)
+            self.assertGreater(Image.open(io.BytesIO(png)).height, 250)
+
 
 if __name__ == "__main__":
     unittest.main()

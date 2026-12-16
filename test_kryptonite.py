@@ -79,98 +79,118 @@ class TestKryptoniteFeature(unittest.TestCase):
             grp_cust = {"match_id": 201, "primary": cust_m, "records": [cust_m]}
             self.assertEqual(monitor.enrich_group_with_kryptonite(db, grp_cust), [])
 
-    def test_strict_four_tier_cascade_and_nemesis_cross_link(self) -> None:
+    def test_strict_four_tier_tactical_cascade_and_zero_carrasco_duplication(self) -> None:
         td, db = self._new_db()
         self.addCleanup(td.cleanup)
         tpid = 110078
-        opp_nem = {"profile_id": 88001, "alias": "Reakly", "steam_id": "76561198000088001", "country": "us", "faction": "US Forces", "faction_short": "USF"}
-        opp_plain = {"profile_id": 88002, "alias": "QuietFoe", "steam_id": "76561198000088002", "country": "de", "faction": "US Forces", "faction_short": "USF"}
+        opp_carrasco = {"profile_id": 88001, "alias": "Purificador", "steam_id": "76561198000088001", "country": "bo", "faction": "US Forces", "faction_short": "USF"}
+        opp_usf2 = {"profile_id": 88002, "alias": "SecondUSF", "steam_id": "76561198000088002", "country": "us", "faction": "US Forces", "faction_short": "USF"}
+        opp_ukf = {"profile_id": 88003, "alias": "MixedUKF", "steam_id": "76561198000088003", "country": "gb", "faction": "British Forces", "faction_short": "UKF"}
         ally = {"profile_id": 55693, "alias": "Alface aka BinhoBiceps", "steam_id": "76561197996817129", "country": "br", "faction": "Wehrmacht", "faction_short": "Wehr"}
-        bgs = {"88001": {"key": "italian_coastal_ger", "name": "Italian Coastal"}}
+        bgs = {"88001": {"key": "special_operations_us", "name": "Special Operations"}}
 
-        # Semeia fraqueza flagrante simultânea nos 4 níveis:
-        # - Reakly enfrentado 2x no mesmo dia UTC (i=0,1) -> Nêmesis ativo!
-        # - QuietFoe enfrentado sempre em dias UTC distintos (5 dias diferentes -> NÃO é Nêmesis)
+        # Semeia 5 derrotas em 2v2 (Wehr vs dupla full USF [2/2 USF]):
+        # - Mapa: Torrente Ruins (0V-5D)
+        # - BG inimigo: Special Operations (0V-5D)
+        # - Matchup: Wehr vs USF em equipe (2/2 USF -> maioria estrita, 0V-5D)
+        # - Parceiro: Alface aka BinhoBiceps (0V-5D)
+        # - Carrasco: Purificador enfrentado em 5 dias distintos (0V-5D em 2v2 -> Carrasco #1!)
         base_ts = 1_790_000_000
         for i in range(5):
-            ts_i = base_ts + (1800 if i == 1 else i * 86400)
-            opps_i = [opp_nem] if i == 1 else [opp_nem, opp_plain]
             m = _make_match(
                 1000 + i,
                 tpid,
                 win=False,
+                mode="2v2",
                 map_clean="Torrente Ruins",
-                completion_time=ts_i,
-                opponents=opps_i,
+                completion_time=base_ts + i * 86400,
+                opponents=[opp_carrasco, opp_usf2],
                 allies=[ally],
                 battlegroups=bgs,
             )
             db.insert_match(m)
-        # 5º jogo em dia UTC distinto contra QuietFoe (total 5 antes de cur3b -> 6 com cur3b, sempre 1 jogo/dia)
-        db.insert_match(
-            _make_match(
-                1005,
-                tpid,
-                win=False,
-                map_clean="Faymonville",
-                completion_time=base_ts + 5 * 86400,
-                opponents=[opp_plain],
-                allies=[],
-                battlegroups={},
-            )
-        )
 
-        # 1) Tudo qualifica -> Prioridade 1 (MAPA) vence (0V-6D) e carrega nemesis_cross + marca Nêmesis como is_kryptonite!
-        cur1 = _make_match(2001, tpid, win=False, map_clean="Torrente Ruins", completion_time=base_ts + 7 * 86400, opponents=[opp_nem], allies=[ally], battlegroups=bgs)
+        # 1) Tudo qualifica -> Prioridade 1 (MAPA) vence (0V-6D) e carrega nemesis_cross (+Carrasco), sem is_kryptonite no Carrasco!
+        cur1 = _make_match(
+            2001,
+            tpid,
+            win=False,
+            mode="2v2",
+            map_clean="Torrente Ruins",
+            completion_time=base_ts + 7 * 86400,
+            opponents=[opp_carrasco, opp_usf2],
+            allies=[ally],
+            battlegroups=bgs,
+        )
         db.insert_match(cur1)
         grp1 = {"match_id": 2001, "primary": cur1, "records": [cur1]}
         nems1 = monitor.enrich_group_with_nemesis(db, grp1)
         self.assertEqual(len(nems1), 1)
+        self.assertTrue(nems1[0].get("is_arch_nemesis"))
+        self.assertEqual(nems1[0].get("carrasco_rank"), 1)
         k1 = monitor.enrich_group_with_kryptonite(db, grp1)
         self.assertEqual(len(k1), 1)
         self.assertEqual(k1[0]["kind"], "map")
         self.assertEqual(k1[0]["label"], "Torrente Ruins")
         self.assertEqual((k1[0]["wins"], k1[0]["losses"]), (0, 6))
         self.assertEqual(k1[0]["loss_streak"], 6)
+        self.assertTrue(k1[0]["is_active_taboo"])
         self.assertIsInstance(k1[0].get("nemesis_cross"), dict)
-        self.assertEqual(k1[0]["nemesis_cross"]["opponent_alias"], "Reakly")
-        self.assertTrue(nems1[0].get("is_kryptonite"))
+        self.assertEqual(k1[0]["nemesis_cross"]["opponent_alias"], "Purificador")
+        self.assertNotIn("is_kryptonite", nems1[0])
 
-        # 2) Mapa neutro -> cai para Prioridade 2 (BATTLEGROUP inimigo) ainda com combo +Nêmesis!
-        cur2 = _make_match(2002, tpid, win=False, map_clean="Twin Beaches", completion_time=base_ts + 8 * 86400, opponents=[opp_nem], allies=[ally], battlegroups=bgs)
+        # 2) Mapa neutro -> cai para Prioridade 2 (BATTLEGROUP inimigo) ainda com combo +Carrasco!
+        cur2 = _make_match(
+            2002,
+            tpid,
+            win=False,
+            mode="2v2",
+            map_clean="Twin Beaches",
+            completion_time=base_ts + 8 * 86400,
+            opponents=[opp_carrasco, opp_usf2],
+            allies=[ally],
+            battlegroups=bgs,
+        )
         grp2 = {"match_id": 2002, "primary": cur2, "records": [cur2]}
         monitor.enrich_group_with_nemesis(db, grp2)
         k2 = monitor.enrich_group_with_kryptonite(db, grp2)
         self.assertEqual(len(k2), 1)
         self.assertEqual(k2[0]["kind"], "battlegroup")
-        self.assertEqual(k2[0]["label"], "Italian Coastal")
-        self.assertEqual(k2[0]["bg_key"], "italian_coastal_ger")
+        self.assertEqual(k2[0]["label"], "Special Operations")
+        self.assertEqual(k2[0]["bg_key"], "special_operations_us")
         self.assertIsInstance(k2[0].get("nemesis_cross"), dict)
 
-        # 3a) Mapa neutro + sem BG + Nêmesis ativo -> Prioridade 3 como kind='nemesis' (priorizado sobre rival não-Nêmesis)
-        cur3 = _make_match(2003, tpid, win=False, map_clean="Twin Beaches", completion_time=base_ts + 9 * 86400, opponents=[opp_plain, opp_nem], allies=[ally], battlegroups={})
+        # 3) Mapa neutro + sem BG + time inimigo full USF (2/2) -> cai para Prioridade 3 (MATCHUP DE FACÇÃO: Wehr vs USF, 0V-7D)!
+        cur3 = _make_match(
+            2003,
+            tpid,
+            win=False,
+            mode="2v2",
+            map_clean="Twin Beaches",
+            completion_time=base_ts + 9 * 86400,
+            opponents=[opp_carrasco, opp_usf2],
+            allies=[ally],
+            battlegroups={},
+        )
         grp3 = {"match_id": 2003, "primary": cur3, "records": [cur3]}
-        nems3 = monitor.enrich_group_with_nemesis(db, grp3)
         k3 = monitor.enrich_group_with_kryptonite(db, grp3)
         self.assertEqual(len(k3), 1)
-        self.assertEqual(k3[0]["kind"], "nemesis")
-        self.assertTrue(k3[0]["is_nemesis"])
-        self.assertEqual(k3[0]["label"], "Reakly")
-        self.assertTrue(nems3[0].get("is_kryptonite"))
+        self.assertEqual(k3[0]["kind"], "matchup")
+        self.assertEqual(k3[0]["label"], "Wehr vs USF")
+        self.assertFalse(k3[0]["is_nemesis"])
 
-        # 3b) Mapa neutro + sem BG + rival 0V-6D em dias separados (SEM 2 jogos no mesmo dia) ->
-        # agora TAMBÉM é Nêmesis vitalício 2023+ (kind='nemesis', is_nemesis=True)!
-        cur3b = _make_match(2004, tpid, win=False, map_clean="Twin Beaches", completion_time=base_ts + 10 * 86400, opponents=[opp_plain], allies=[ally], battlegroups={})
-        grp3b = {"match_id": 2004, "primary": cur3b, "records": [cur3b]}
-        k3b = monitor.enrich_group_with_kryptonite(db, grp3b)
-        self.assertEqual(len(k3b), 1)
-        self.assertEqual(k3b[0]["kind"], "nemesis")
-        self.assertTrue(k3b[0]["is_nemesis"])
-        self.assertEqual(k3b[0]["label"], "QuietFoe")
-
-        # 4) Mapa neutro + sem BG + oponente novo -> cai para Prioridade 4 (PARCEIRO, 0V-6D!)
-        new_opp = {"profile_id": 99999, "alias": "RandomGuy", "steam_id": "76561198000099999", "country": "de", "faction": "US Forces", "faction_short": "USF"}
-        cur4 = _make_match(2005, tpid, win=False, map_clean="Twin Beaches", completion_time=base_ts + 11 * 86400, opponents=[new_opp], allies=[ally], battlegroups={})
+        # 4) Mapa neutro + sem BG + facções inimigas mistas 50/50 (1 USF + 1 UKF -> sem maioria) -> cai para Prioridade 4 (PARCEIRO)!
+        cur4 = _make_match(
+            2005,
+            tpid,
+            win=False,
+            mode="2v2",
+            map_clean="Twin Beaches",
+            completion_time=base_ts + 11 * 86400,
+            opponents=[opp_carrasco, opp_ukf],
+            allies=[ally],
+            battlegroups={},
+        )
         grp4 = {"match_id": 2005, "primary": cur4, "records": [cur4]}
         k4 = monitor.enrich_group_with_kryptonite(db, grp4)
         self.assertEqual(len(k4), 1)
@@ -178,22 +198,46 @@ class TestKryptoniteFeature(unittest.TestCase):
         self.assertEqual(k4[0]["label"], "Alface aka BinhoBiceps")
 
         # 5) Simula PATCH retroativo quando o cohdb descobre o BG depois -> sobe automaticamente de Parceiro para BG!
-        cur4["battlegroups"] = {"99999": {"key": "italian_coastal_ger", "name": "Italian Coastal"}}
+        cur4["battlegroups"] = {"88001": {"key": "special_operations_us", "name": "Special Operations"}}
         k4_patched = monitor.enrich_group_with_kryptonite(db, grp4)
         self.assertEqual(len(k4_patched), 1)
         self.assertEqual(k4_patched[0]["kind"], "battlegroup")
-        self.assertEqual(k4_patched[0]["label"], "Italian Coastal")
+        self.assertEqual(k4_patched[0]["label"], "Special Operations")
+
+        # 6) REGRA ANTI-DUPLICAÇÃO (caso real do print: Purificador Carrasco 1V-7D, mas sem Mapa/BG/Matchup/Parceiro fracos):
+        # A partida exibe APENAS a faixa CARRASCO — Criptonita NUNCA repete o nome do adversário!
+        random_ally = {"profile_id": 99111, "alias": "RandomAlly", "steam_id": "76561198000099111", "country": "us", "faction": "Wehrmacht", "faction_short": "Wehr"}
+        cur_only_carrasco = _make_match(
+            2006,
+            tpid,
+            win=False,
+            mode="2v2",
+            map_clean="Montherme",
+            completion_time=base_ts + 12 * 86400,
+            opponents=[opp_carrasco, opp_ukf],
+            allies=[random_ally],
+            battlegroups={},
+        )
+        grp_only_c = {"match_id": 2006, "primary": cur_only_carrasco, "records": [cur_only_carrasco]}
+        nems_c = monitor.enrich_group_with_nemesis(db, grp_only_c)
+        krypt_c = monitor.enrich_group_with_kryptonite(db, grp_only_c)
+        self.assertEqual(len(nems_c), 1)
+        self.assertEqual(nems_c[0]["opponent_alias"], "Purificador")
+        self.assertEqual(krypt_c, [])
+        self.assertNotIn("kryptonite", grp_only_c)
 
     def test_flagrant_statistical_gate_dedup_and_compaction_resilience(self) -> None:
         td, db = self._new_db()
         self.addCleanup(td.cleanup)
         tpid = 26910
 
-        # Critério estrito 'flagrante': rejeita ruído de amostra pequena (0V-4D, 1V-4D, 1V-5D, 2V-4D, 2V-6D)
+        # Critério estrito 100% tático: rejeita categorias pessoais ('nemesis'/'opponent') e amostras pequenas
+        self.assertFalse(MatchDatabase.is_flagrant_kryptonite(0, 10, kind="nemesis"))
+        self.assertFalse(MatchDatabase.is_flagrant_kryptonite(0, 10, kind="opponent"))
         self.assertFalse(MatchDatabase.is_flagrant_kryptonite(0, 4, kind="map"))
         self.assertFalse(MatchDatabase.is_flagrant_kryptonite(1, 5, kind="map"))
         self.assertFalse(MatchDatabase.is_flagrant_kryptonite(2, 4, kind="map"))
-        self.assertFalse(MatchDatabase.is_flagrant_kryptonite(2, 6, kind="nemesis"))
+        self.assertFalse(MatchDatabase.is_flagrant_kryptonite(2, 6, kind="matchup"))
         self.assertFalse(MatchDatabase.is_flagrant_kryptonite(1, 4, kind="partner"))
 
         # Rejeita WR moderado de jogador que já tem WR geral baixo (ex.: 34% no mapa vs 40% na carreira -> apenas -6pp)
@@ -203,8 +247,10 @@ class TestKryptoniteFeature(unittest.TestCase):
         self.assertTrue(MatchDatabase.is_flagrant_kryptonite(2, 15, kind="map", career_wr_pct=49.8))
         self.assertTrue(MatchDatabase.is_flagrant_kryptonite(0, 6, kind="map"))
         self.assertTrue(MatchDatabase.is_flagrant_kryptonite(0, 5, kind="battlegroup"))
-        self.assertTrue(MatchDatabase.is_flagrant_kryptonite(2, 10, kind="nemesis"))
-        self.assertTrue(MatchDatabase.is_flagrant_kryptonite(2, 21, kind="nemesis", career_wr_pct=61.2))
+        self.assertTrue(MatchDatabase.is_flagrant_kryptonite(2, 12, kind="matchup", career_wr_pct=52.0))
+        # Tabu ativo em sequência: 1V-6D (7 jogos) com 6 derrotas seguidas dispara Criptonita mesmo antes de 10 jogos!
+        self.assertFalse(MatchDatabase.is_flagrant_kryptonite(1, 6, kind="matchup", career_wr_pct=52.0, loss_streak=3))
+        self.assertTrue(MatchDatabase.is_flagrant_kryptonite(1, 6, kind="matchup", career_wr_pct=52.0, loss_streak=6))
         self.assertTrue(MatchDatabase.is_flagrant_kryptonite(8, 29, kind="partner", career_wr_pct=52.2))
 
         # Histórico via tabela kryptonite_matches + deduplicação com recorded_matches (formato compacto [ally_pid])
@@ -296,18 +342,18 @@ class TestKryptoniteFeature(unittest.TestCase):
             "tracked_alias": "Bineto",
             "nemesis_cross": {"opponent_profile_id": 9001, "opponent_alias": "EnemyOne", "wins": 2, "losses": 10},
         }
-        k_nem = {
+        k_matchup = {
             "triggered": True,
             "priority": 3,
-            "kind": "nemesis",
-            "is_nemesis": True,
-            "label": "EnemyOne",
+            "kind": "matchup",
+            "is_nemesis": False,
+            "label": "USF vs DAK (1v1)",
             "bg_key": "",
             "wins": 2,
-            "losses": 10,
-            "total": 12,
-            "win_rate": 16.7,
-            "loss_streak": 4,
+            "losses": 12,
+            "total": 14,
+            "win_rate": 14.3,
+            "loss_streak": 6,
             "tracked_profile_id": 31145,
             "tracked_alias": "vonMises",
         }
@@ -319,16 +365,17 @@ class TestKryptoniteFeature(unittest.TestCase):
         self.assertEqual(Image.open(io.BytesIO(one_k_png)).size[1], base_h + 42)
 
         two_k_png = card_renderer.render_single_match_card_png(
-            {"match_id": 5001, "primary": m, "records": [m], "kryptonite": k_map, "kryptonite_list": [k_map, k_nem]},
+            {"match_id": 5001, "primary": m, "records": [m], "kryptonite": k_map, "kryptonite_list": [k_map, k_matchup]},
             provider,
         )
         self.assertEqual(Image.open(io.BytesIO(two_k_png)).size[1], base_h + 74)
 
-        # Empilhamento completo: Nemesis com is_kryptonite=True (42) + Criptonita (42) + Alerta Smurf (56)
+        # Empilhamento completo: Carrasco #1 (42) + Criptonita Tática (42) + Alerta Smurf (56)
         nem = {
             "triggered": True,
             "is_new_trigger": True,
-            "is_kryptonite": True,
+            "is_arch_nemesis": True,
+            "carrasco_rank": 1,
             "wins": 2,
             "losses": 10,
             "total": 12,
@@ -354,15 +401,15 @@ class TestKryptoniteFeature(unittest.TestCase):
                 "records": [m],
                 "nemesis": nem,
                 "nemesis_list": [nem],
-                "kryptonite": k_nem,
-                "kryptonite_list": [k_nem],
+                "kryptonite": k_matchup,
+                "kryptonite_list": [k_matchup],
                 "smurf_alerts": [smurf],
             },
             provider,
         )
         self.assertEqual(Image.open(io.BytesIO(stacked_png)).size[1], base_h + 42 + 42 + 56)
 
-        # Empilhamento completo de 4 faixas: Nemesis (42) + Freguês (42) + Criptonita (42) + Alerta Smurf (56)
+        # Empilhamento completo de 4 faixas: Carrasco #1 (42) + Freguês (42) + Criptonita Tática (42) + Alerta Smurf (56)
         freg = {
             "triggered": True,
             "kind": "fregues",
@@ -387,8 +434,8 @@ class TestKryptoniteFeature(unittest.TestCase):
                 "nemesis_list": [nem],
                 "fregues": freg,
                 "fregues_list": [freg],
-                "kryptonite": k_nem,
-                "kryptonite_list": [k_nem],
+                "kryptonite": k_matchup,
+                "kryptonite_list": [k_matchup],
                 "smurf_alerts": [smurf],
             },
             provider,
