@@ -533,6 +533,36 @@
         "⭐ Monitorado BR"
       ],
       "is_custom": true
+    },
+    {
+      "profile_id": 5288,
+      "alias": "MW (MostWanted)",
+      "original_alias": "MW (MostWanted)",
+      "steam_id": "76561198010608649",
+      "placements": [
+        "⭐ Monitorado BR"
+      ],
+      "is_custom": true
+    },
+    {
+      "profile_id": 5768,
+      "alias": "The Dog",
+      "original_alias": "The Dog",
+      "steam_id": "76561198205052385",
+      "placements": [
+        "⭐ Monitorado BR"
+      ],
+      "is_custom": true
+    },
+    {
+      "profile_id": 13450,
+      "alias": "7 DIVISAO PHANTOM",
+      "original_alias": "7 DIVISAO PHANTOM",
+      "steam_id": "76561198284234077",
+      "placements": [
+        "⭐ Monitorado BR"
+      ],
+      "is_custom": true
     }
   ],
   "auto_follow_top_br": true,
@@ -716,7 +746,8 @@
         "gabe44arg (Gabe)",
         "gabe44arg (Smurf: Gabe)"
       ],
-      "smurf_of": "Gabe"
+      "smurf_of": "Gabe",
+      "pin_alias": true
     },
     {
       "profile_id": 26910,
@@ -840,7 +871,8 @@
         "uncle hans",
         "geladeira velha (arc)",
         "geladeira velha (Smurf: arc)"
-      ]
+      ],
+      "pin_alias": true
     },
     {
       "profile_id": 1333418,
@@ -856,7 +888,8 @@
         "TacticalForceConcentration",
         "Charles Bronson (Chacineiro)",
         "Charles Bronson (Smurf: Chacineiro)"
-      ]
+      ],
+      "pin_alias": true
     },
     {
       "profile_id": 1390350,
@@ -869,7 +902,8 @@
         "TearsInTheRain",
         "TearsInTheRain (Chacineiro)",
         "TearsInTheRain (Smurf: Chacineiro)"
-      ]
+      ],
+      "pin_alias": true
     },
     {
       "profile_id": 1119784,
@@ -889,7 +923,8 @@
         "Državljan H",
         "Državljan H (arc)",
         "Državljan H (Smurf: arc)"
-      ]
+      ],
+      "pin_alias": true
     },
     {
       "profile_id": 1482961,
@@ -902,7 +937,8 @@
         "Vog",
         "Vog (arc)",
         "Vog (Smurf: arc)"
-      ]
+      ],
+      "pin_alias": true
     },
     {
       "profile_id": 917917,
@@ -919,7 +955,8 @@
         "zuza",
         "arc (arc)",
         "arc (Smurf: arc)"
-      ]
+      ],
+      "pin_alias": true
     },
     {
       "profile_id": 1160699,
@@ -935,7 +972,8 @@
         "Nardes",
         "Bubebolos (arc)",
         "Bubebolos (Smurf: arc)"
-      ]
+      ],
+      "pin_alias": true
     },
     {
       "profile_id": 918241,
@@ -949,7 +987,34 @@
         "Saffa",
         "Faint (arc)",
         "Faint (Smurf: arc)"
+      ],
+      "pin_alias": true
+    },
+    {
+      "profile_id": 5288,
+      "steam_id": "76561198010608649",
+      "original_alias": "MW (MostWanted)",
+      "alias": "MW (MostWanted)",
+      "is_core_roster": true,
+      "known_aliases": [
+        "MW",
+        "MostWanted",
+        "MW (MostWanted)"
       ]
+    },
+    {
+      "profile_id": 5768,
+      "steam_id": "76561198205052385",
+      "original_alias": "The Dog",
+      "alias": "The Dog",
+      "is_core_roster": true
+    },
+    {
+      "profile_id": 13450,
+      "steam_id": "76561198284234077",
+      "original_alias": "7 DIVISAO PHANTOM",
+      "alias": "7 DIVISAO PHANTOM",
+      "is_core_roster": true
     }
   ],
   "monitor_only_custom_matches": true
